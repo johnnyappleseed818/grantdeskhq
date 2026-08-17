@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { canGenerateReviewPackage, isValidCompilationRequestId } from "../src/lib/prototype.ts";
 import type { CompilationRequest, CompilationResult, PersistedCompilationResponse, SavedReportSummary } from "../src/types/prototype.ts";
 import type { AwardDiscoveryScan, DailySocialScan } from "../src/lib/gtm.ts";
+import type { FeedbackSubmission } from "../src/lib/feedback.ts";
 import type { AuthenticatedUser } from "./auth.ts";
 import type { BillingEventSnapshot } from "./billing.ts";
 
@@ -10,6 +11,21 @@ const bucket = process.env.REPORT_FILES_BUCKET || "grantdeskhq-proto-ek-2026-rep
 const firestoreBase = `https://firestore.googleapis.com/v1/projects/${projectId}/databases/(default)/documents`;
 const compilationVersion = "2026-08-10-evidence-v2";
 let tokenCache: { token: string; expiresAt: number } | null = null;
+
+export async function saveFeedback(submission: FeedbackSubmission) {
+  const accessToken = await gcpToken();
+  await writeDocument(accessToken, `feedback/records/submissions/${safeFeedbackDocumentId(submission.id)}`, { ...submission, userId: submission.userId || "", linkedCustomerId: submission.linkedCustomerId || "" });
+  return submission;
+}
+
+export async function listFeedback(limit = 100): Promise<FeedbackSubmission[]> {
+  const accessToken = await gcpToken();
+  const response = await authorizedFetch(`${firestoreBase}/feedback/records/submissions?pageSize=${Math.min(Math.max(limit, 1), 100)}`, accessToken);
+  if (response.status === 404) return [];
+  if (!response.ok) throw new Error(`Feedback records could not be loaded (${response.status}).`);
+  const body = await response.json() as { documents?: Array<{ fields?: Record<string, FirestoreValue> }> };
+  return (body.documents || []).map((document) => feedbackFromRecord(decodeFields(document.fields || {}))).filter((record): record is FeedbackSubmission => Boolean(record)).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+}
 
 export async function saveCompilation(user: AuthenticatedUser, request: CompilationRequest, result: CompilationResult) {
   const now = new Date().toISOString();
@@ -222,4 +238,16 @@ function safeDocumentId(value: string) {
   const safe = value.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 140);
   if (!safe) throw new Error("Invalid billing event identifier.");
   return safe;
+}
+function safeFeedbackDocumentId(value: string) {
+  if (!/^feedback_[a-f0-9]{32}$/.test(value)) throw new Error("Invalid feedback identifier.");
+  return value;
+}
+
+function feedbackFromRecord(record: Record<string, unknown>): FeedbackSubmission | null {
+  const categories = ["PRODUCT_FEEDBACK", "FEATURE_REQUEST", "PROBLEM_BUG", "BILLING_ACCOUNT", "SALES", "PARTNERSHIP", "OTHER"];
+  const statuses = ["NEW", "REVIEWED", "PLANNED", "RESOLVED", "CLOSED"];
+  const id = String(record.id || "");
+  if (!/^feedback_[a-f0-9]{32}$/.test(id) || !categories.includes(String(record.category)) || !statuses.includes(String(record.status))) return null;
+  return { id, createdAt: String(record.createdAt || ""), userId: String(record.userId || "") || null, name: String(record.name || ""), email: String(record.email || ""), organization: String(record.organization || ""), category: String(record.category) as FeedbackSubmission["category"], message: String(record.message || ""), sourcePage: String(record.sourcePage || ""), status: String(record.status) as FeedbackSubmission["status"], adminNotes: String(record.adminNotes || ""), linkedCustomerId: String(record.linkedCustomerId || "") || null, notificationStatus: record.notificationStatus === "SENT" || record.notificationStatus === "FAILED" ? record.notificationStatus : "NOT_CONFIGURED" };
 }
