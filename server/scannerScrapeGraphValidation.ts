@@ -5,12 +5,13 @@ import { attachScannerSupplementalIdentityEvidence, supplementalOrganizationName
 import type { ChannelSeedRecord } from "../src/lib/gtmChannelSeeds.ts";
 
 type Outcome = { canonicalRecordId: string; segment: ChannelSeedRecord["segment"]; disposition: "QUALIFIED" | "DEFERRED" | "REJECTED"; reason: string; providerHttpStatus?: number | null; providerRequestId?: string | null };
+export type ScannerSourceValidationOptions = { onlyCanonicalRecordIds?: readonly string[]; allowPaidFallback?: boolean };
 
 /** Scanner and structured-award rows are organization research only. Direct,
  * independently fetched public evidence is the normal qualification route.
  * ScrapeGraphAI is a bounded fallback for a record whose official domain still
  * cannot be established; it is never a batch-wide prerequisite. */
-export async function validateScannerSourceSeedsWithScrapeGraph(env: NodeJS.ProcessEnv = process.env) {
+export async function validateScannerSourceSeedsWithScrapeGraph(env: NodeJS.ProcessEnv = process.env, options: ScannerSourceValidationOptions = {}) {
   const now = new Date().toISOString();
   // Supplemental identity evidence is immutable and source-key-bound. Persist
   // it for every matching batch record before selecting a bounded validation
@@ -24,12 +25,14 @@ export async function validateScannerSourceSeedsWithScrapeGraph(env: NodeJS.Proc
     allSeeds.push(seed);
   }
   const cohorts = await listGtmScannerRecoveryCohorts();
-  const candidates = prioritizeScannerValidationCandidates(allSeeds, cohorts, now, env).slice(0, configuredLimit(env));
+  const requestedIds = new Set((options.onlyCanonicalRecordIds || []).map((id) => String(id || "").trim()).filter(Boolean));
+  const prioritized = prioritizeScannerValidationCandidates(allSeeds, cohorts, now, env);
+  const candidates = (requestedIds.size ? prioritized.filter((seed) => requestedIds.has(seed.id)) : prioritized).slice(0, configuredLimit(env));
   const configuration = scrapeGraphRuntimeConfiguration(env);
   const result = {
     selected: candidates.length, independentOfficialEvidenceCandidates: candidates.filter((seed) => independentOfficialSourceCandidates(seed).length > 0).length, validated: 0, deferred: 0, rejected: 0, remediated: 0,
     provider: "public_source+official_domain; scrapegraphai_fallback", blocked: null as string | null,
-    scrapeGraph: { configured: Boolean(configuration.enabled && configuration.apiKey), remainingCredits: null as number | null, creditsReserved: allSeeds.reduce((sum, seed) => sum + (seed.scrapeGraphEvidence?.creditsReserved || 0), 0), httpStatus: null as number | null, providerRequestId: null as string | null },
+    scrapeGraph: { configured: Boolean(configuration.enabled && configuration.apiKey), paidFallbackAllowed: options.allowPaidFallback !== false, remainingCredits: null as number | null, creditsReserved: allSeeds.reduce((sum, seed) => sum + (seed.scrapeGraphEvidence?.creditsReserved || 0), 0), httpStatus: null as number | null, providerRequestId: null as string | null },
     outcomes: [] as Outcome[]
   };
   let fallbackBlock: string | null = null;
@@ -67,6 +70,10 @@ export async function validateScannerSourceSeedsWithScrapeGraph(env: NodeJS.Proc
       result.validated++;
       result.outcomes.push(outcome(seed, "QUALIFIED", "EVIDENCE_QUALIFIED_INDEPENDENT_PUBLIC_EVIDENCE"));
       continue;
+    }
+    if (options.allowPaidFallback === false) {
+      await record(seed, "DEFERRED", "OFFICIAL_DOMAIN_NOT_INDEPENDENTLY_VERIFIED_PUBLIC_ONLY", "The bounded public-only validation pass found no independently verified official domain. No fallback provider request, reservation, contact, or email was created.", now, env, null, null, "public_source");
+      result.deferred++; result.outcomes.push(outcome(seed, "DEFERRED", "OFFICIAL_DOMAIN_NOT_INDEPENDENTLY_VERIFIED_PUBLIC_ONLY")); continue;
     }
     const unavailable = await checkFallback();
     if (unavailable) {
@@ -272,6 +279,7 @@ async function independentlyVerifiedOfficialSource(seed: ChannelSeedRecord, disc
   // Third-party funder, directory, and job-board sources still fail this gate
   // and require a separately verified official organization page.
   if (scannerDiscoverySourceMatchesClaimedDomain(seed, discoverySource) && await officialSourceSupportsOrganization(discoverySource, seed)) return discoverySource;
+  if (await sourceSelfIdentifiesOrganization(discoverySource, seed)) return discoverySource;
   for (const candidate of independentOfficialSourceCandidates(seed)) {
     if (sameDomain(candidate, discoverySource.hostname.toLowerCase().replace(/^www\./, ""))) continue;
     if (await officialSourceSupportsOrganization(candidate, seed)) return candidate;
@@ -355,13 +363,22 @@ async function officialSourceSupportsOrganization(source: URL, seed: ChannelSeed
   const text = await publicText(source);
   return supplementalOrganizationNames(seed).some((organization) => mentionsOrganization(text, organization));
 }
+async function sourceSelfIdentifiesOrganization(source: URL, seed: ChannelSeedRecord) { return documentSelfIdentifiesOrganization(await publicDocument(source), supplementalOrganizationNames(seed)); }
+/** Page prose or a title alone is not enough: the source host must expose matching site metadata or structured organization data. */
+export function documentSelfIdentifiesOrganization(document: string, organizationNames: readonly string[]) {
+  const metadata = [...String(document || "").matchAll(/<meta\b[^>]*(?:property|name)\s*=\s*["'](?:og:site_name|application-name)["'][^>]*>/gi)].map((match) => /\bcontent\s*=\s*["']([^"']+)["']/i.exec(match[0])?.[1] || "").join(" ");
+  const structured = [...String(document || "").matchAll(/<script[^>]*type\s*=\s*["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi)].map((match) => match[1] || "").join(" ");
+  const asserted = `${metadata} ${structured}`.toLowerCase().replace(/[^a-z0-9@._+-]+/g, " ");
+  return organizationNames.some((organization) => mentionsOrganization(asserted, organization));
+}
 async function pageSupportsPublishedContact(source: URL, seed: ChannelSeedRecord, contact: { fullName: string; title: string; email: string }) {
   const text = await publicText(source);
   return supplementalOrganizationNames(seed).some((organization) => mentionsOrganization(text, organization)) && text.includes(contact.fullName.toLowerCase()) && text.includes(contact.email.toLowerCase()) && text.includes(contact.title.toLowerCase());
 }
 function roleFits(segment: ChannelSeedRecord["segment"], title: string) { return segment === "DIRECT" ? /\b(cfo|finance|controller|grants|executive director|chief operating)\b/i.test(title) : /\b(founder|ceo|partner|principal|fractional cfo|director)\b/i.test(title); }
 function mentionsOrganization(text: string, organization: string) { const parts = organization.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim().split(" ").filter((part) => part.length > 2); return parts.length > 0 && parts.every((part) => text.includes(part)); }
-async function publicText(source: URL) { try { const addresses = await lookup(source.hostname, { all: true, verbatim: true }); if (!addresses.length || addresses.some((entry) => privateAddress(entry.address))) return ""; const response = await fetch(source, { redirect: "error", headers: { Accept: "text/html,application/pdf;q=0.9" }, signal: AbortSignal.timeout(15_000) }); if (!response.ok || Number(response.headers.get("content-length") || 0) > 512_000) return ""; const text = await boundedText(response, 512_000); return text.toLowerCase().replace(/[^a-z0-9@._+-]+/g, " "); } catch { return ""; } }
+async function publicText(source: URL) { return (await publicDocument(source)).toLowerCase().replace(/[^a-z0-9@._+-]+/g, " "); }
+async function publicDocument(source: URL) { try { const addresses = await lookup(source.hostname, { all: true, verbatim: true }); if (!addresses.length || addresses.some((entry) => privateAddress(entry.address))) return ""; const response = await fetch(source, { redirect: "error", headers: { Accept: "text/html,application/pdf;q=0.9" }, signal: AbortSignal.timeout(15_000) }); if (!response.ok || Number(response.headers.get("content-length") || 0) > 512_000) return ""; return await boundedText(response, 512_000); } catch { return ""; } }
 async function boundedText(response: Response, maximum: number) { const reader = response.body?.getReader(); if (!reader) return ""; const chunks: Uint8Array[] = []; let size = 0; try { while (true) { const { done, value } = await reader.read(); if (done) break; size += value.byteLength; if (size > maximum) { await reader.cancel(); return ""; } chunks.push(value); } } finally { reader.releaseLock(); } const bytes = new Uint8Array(size); let offset = 0; for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; } return new TextDecoder().decode(bytes); }
 function privateAddress(address: string) { const value = address.toLowerCase(); return value === "::1" || value.startsWith("fe80:") || value.startsWith("fc") || value.startsWith("fd") || /^(127\.|10\.|192\.168\.|169\.254\.|172\.(1[6-9]|2\d|3[01])\.)/.test(value); }
 function publicSource(value: string) { try { const url = new URL(value); const host = url.hostname.toLowerCase().replace(/^www\./, ""); return url.protocol === "https:" && !url.username && !url.password && !/^(localhost|metadata\.google\.internal|127\.|10\.|192\.168\.|169\.254\.)/.test(host) ? url : null; } catch { return null; } }

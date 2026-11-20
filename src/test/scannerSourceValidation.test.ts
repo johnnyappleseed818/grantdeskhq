@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { hunterFailureStopsValidation, hunterUsageAllowsDomainLookup, scannerEvidenceBackedIdentity, scannerValidationDue, sourceProvesOrganizationDomain } from "../../server/scannerSourceValidation.ts";
-import { extractedContactSourceForVerification, independentOfficialSourceCandidates, isPermittedScannerBatchId, nextScrapeGraphReservedCredits, prioritizeScannerValidationCandidates, requiresIndependentPublicValidation, scannerDiscoverySourceMatchesClaimedDomain, selectScannerDirectRecoveryCohort } from "../../server/scannerScrapeGraphValidation.ts";
+import { documentSelfIdentifiesOrganization, extractedContactSourceForVerification, independentOfficialSourceCandidates, isPermittedScannerBatchId, nextScrapeGraphReservedCredits, prioritizeScannerValidationCandidates, requiresIndependentPublicValidation, scannerDiscoverySourceMatchesClaimedDomain, selectScannerDirectRecoveryCohort } from "../../server/scannerScrapeGraphValidation.ts";
 import { DALLAS_FOUNDATION_2026_SUMMER_AWARD_URL, attachScannerSupplementalIdentityEvidence, scannerSupplementalIdentitySourceKey } from "../../server/scannerDallasFoundationIdentityEvidence.ts";
 import type { ChannelSeedRecord } from "../lib/gtmChannelSeeds.ts";
 
@@ -90,6 +90,12 @@ describe("scanner validation recovery", () => {
     const record = { ...seed("", "DIRECT"), scannerClaimedDomain: "example.org" };
     expect(scannerDiscoverySourceMatchesClaimedDomain(record, new URL("https://example.org/careers/grants-manager"))).toBe(true);
     expect(scannerDiscoverySourceMatchesClaimedDomain(record, new URL("https://jobs.example.net/example-nonprofit"))).toBe(false);
+  });
+
+  it("accepts a domain-less source only when the same host self-identifies the organization in site metadata", () => {
+    const official = '<meta property="og:site_name" content="Oregon Wildlife Foundation"><script type="application/ld+json">{"name":"Oregon Wildlife Foundation","@type":"Organization"}</script>';
+    expect(documentSelfIdentifiesOrganization(official, ["Oregon Wildlife Foundation"])).toBe(true);
+    expect(documentSelfIdentifiesOrganization('<title>Oregon Wildlife Foundation award notice</title><meta property="og:site_name" content="State Awards">', ["Oregon Wildlife Foundation"])).toBe(false);
   });
 
   it("accepts extracted contact evidence only from the resolved official domain, never the discovery source", () => {
