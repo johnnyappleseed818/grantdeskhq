@@ -564,7 +564,12 @@ async function handleGtmScannerDriveRecoveryCohort(request: IncomingMessage, res
 async function handleGtmScannerDriveValidation(request: IncomingMessage, response: ServerResponse) {
   if (request.method !== "POST") return json(response, 405, { error: "Method not allowed." });
   await requireGtmScheduler(request);
-  const result = await validateScannerSourceSeedsWithScrapeGraph();
+  const query = new URL(request.url || "/", "https://grantdeskhq.local").searchParams;
+  const canonicalRecordId = String(query.get("canonicalRecordId") || "").trim();
+  const publicOnly = query.get("publicOnly") === "true";
+  if (canonicalRecordId && !/^channel_seed_[a-f0-9]{24}$/.test(canonicalRecordId)) return json(response, 400, { error: "canonicalRecordId must be a canonical channel-seed identifier." });
+  if (publicOnly && !canonicalRecordId) return json(response, 400, { error: "publicOnly validation requires exactly one canonicalRecordId." });
+  const result = await validateScannerSourceSeedsWithScrapeGraph(process.env, { onlyCanonicalRecordIds: canonicalRecordId ? [canonicalRecordId] : undefined, allowPaidFallback: publicOnly ? false : undefined });
   console.info(JSON.stringify({ event: "GTM_SCANNER_SOURCE_VALIDATE", provider: result.provider, selected: result.selected, independentOfficialEvidenceCandidates: result.independentOfficialEvidenceCandidates, validated: result.validated, deferred: result.deferred, rejected: result.rejected, outcomes: result.outcomes, scrapeGraph: result.scrapeGraph, blocked: result.blocked, timestamp: new Date().toISOString() }));
   return json(response, 200, { lifecycle: "EVIDENCE_VALIDATION", providerCalls: result.validated, sends: 0, ...result });
 }

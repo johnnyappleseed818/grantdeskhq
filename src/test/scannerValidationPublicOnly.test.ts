@@ -1,0 +1,59 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { ChannelSeedRecord } from "../lib/gtmChannelSeeds.ts";
+
+const persistence = vi.hoisted(() => ({
+  listGtmChannelSeeds: vi.fn(),
+  listGtmScannerRecoveryCohorts: vi.fn(),
+  saveGtmChannelSeed: vi.fn(),
+  createGtmScannerRecoveryCohort: vi.fn(),
+  listGtmScannerImportReceipts: vi.fn(),
+  readGtmScannerRecoveryCohort: vi.fn(),
+}));
+const provider = vi.hoisted(() => ({
+  readBalance: vi.fn(),
+  extract: vi.fn(),
+}));
+
+vi.mock("../../server/persistence.ts", () => persistence);
+vi.mock("../../server/scrapeGraphEvidence.ts", () => ({
+  scrapeGraphRuntimeConfiguration: () => ({ enabled: true, apiKey: "configured", extractCreditCost: 5, minimumProviderHeadroom: 100, maximumCumulativeCredits: 405 }),
+  readScrapeGraphCreditBalance: provider.readBalance,
+  extractPublicOrganizationEvidence: provider.extract,
+  scrapeGraphBudgetAllowsCall: () => true,
+}));
+vi.mock("node:dns/promises", () => {
+  const lookup = vi.fn().mockResolvedValue([{ address: "8.8.8.8" }]);
+  return { lookup, default: { lookup } };
+});
+
+import { validateScannerSourceSeedsWithScrapeGraph } from "../../server/scannerScrapeGraphValidation.ts";
+
+const seed = (id: string, sourceUrl = "https://myowf.org/fiscalsponsorship"): ChannelSeedRecord => ({
+  id, organization: "Oregon Wildlife Foundation", segment: "PARTNER", targetRoleGroup: ["Nonprofit Practice Lead"], source: "chatgpt_scanner_drive", sourceUrl,
+  observedAt: "2026-11-20T00:00:00.000Z", importedAt: "2026-11-20T00:00:00.000Z", lifecycle: "DISCOVERED", organizationDomain: null,
+  evidenceSummary: "Fiscal sponsorship grant reporting services.", qualificationReasons: ["Imported scanner candidate is DISCOVERED only."], rejectionReason: null,
+  enrichmentProvider: null, enrichmentResult: null, deduplicationKey: `PARTNER:${id}`,
+});
+
+describe("public-only scanner validation", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    persistence.listGtmScannerRecoveryCohorts.mockResolvedValue([]);
+    persistence.saveGtmChannelSeed.mockImplementation(async (record: ChannelSeedRecord) => record);
+    vi.stubGlobal("fetch", vi.fn().mockImplementation(() => Promise.resolve(new Response('<meta property="og:site_name" content="Oregon Wildlife Foundation"><script type="application/ld+json">{"name":"Oregon Wildlife Foundation","@type":"Organization"}</script><p>Fiscal sponsorship provides nonprofit grant and financial services.</p>', { status: 200, headers: { "content-length": "240" } }))));
+  });
+
+  it("qualifies one self-identifying first-party source without a fallback balance probe or extraction", async () => {
+    const target = seed("channel_seed_f5722a5c32c8f8993cf9d7c4");
+    const untouched = seed("channel_seed_aaaaaaaaaaaaaaaaaaaaaaaa", "https://unrelated.example/award");
+    persistence.listGtmChannelSeeds.mockResolvedValue([target, untouched]);
+
+    const result = await validateScannerSourceSeedsWithScrapeGraph({}, { onlyCanonicalRecordIds: [target.id], allowPaidFallback: false });
+
+    expect(result).toMatchObject({ selected: 1, validated: 1, deferred: 0 });
+    expect(provider.readBalance).not.toHaveBeenCalled();
+    expect(provider.extract).not.toHaveBeenCalled();
+    expect(persistence.saveGtmChannelSeed).toHaveBeenCalledTimes(1);
+    expect(persistence.saveGtmChannelSeed).toHaveBeenCalledWith(expect.objectContaining({ id: target.id, lifecycle: "EVIDENCE_QUALIFIED", organizationDomain: "myowf.org", qualificationProvider: "independent_public_source" }));
+  });
+});
