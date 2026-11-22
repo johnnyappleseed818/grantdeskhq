@@ -439,7 +439,21 @@ async function pageSupportsPublishedContact(source: URL, seed: ChannelSeedRecord
   return supplementalOrganizationNames(seed).some((organization) => mentionsOrganization(text, organization)) && text.includes(contact.fullName.toLowerCase()) && text.includes(contact.email.toLowerCase()) && text.includes(contact.title.toLowerCase());
 }
 function roleFits(segment: ChannelSeedRecord["segment"], title: string) { return segment === "DIRECT" ? /\b(cfo|finance|controller|grants|executive director|chief operating)\b/i.test(title) : /\b(founder|ceo|partner|principal|fractional cfo|director)\b/i.test(title); }
-function mentionsOrganization(text: string, organization: string) { const parts = organization.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim().split(" ").filter((part) => part.length > 2); return parts.length > 0 && parts.every((part) => text.includes(part)); }
+/**
+ * First-party sites sometimes use an operating name while an award notice uses
+ * the corresponding legal style (for example, adding "Charities of the").
+ * Accept that narrow difference only when every distinctive token remains on
+ * the official page. This stays stricter than a prefix or acronym match, so
+ * regional affiliates cannot be merged through a shared brand.
+ */
+function mentionsOrganization(text: string, organization: string) {
+  const parts = organization.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim().split(" ").filter((part) => part.length > 2);
+  if (!parts.length) return false;
+  if (parts.every((part) => text.includes(part))) return true;
+  const legalStyleWords = new Set(["the", "and", "for", "with", "charities", "charity", "inc", "incorporated", "llc", "ltd", "organization", "organizations"]);
+  const distinctive = parts.filter((part) => !legalStyleWords.has(part));
+  return distinctive.length >= 4 && distinctive.every((part) => text.includes(part));
+}
 async function publicText(source: URL) { return (await publicDocument(source)).toLowerCase().replace(/[^a-z0-9@._+-]+/g, " "); }
 async function publicDocument(source: URL) { try { const addresses = await lookup(source.hostname, { all: true, verbatim: true }); if (!addresses.length || addresses.some((entry) => privateAddress(entry.address))) return ""; const response = await fetch(source, { redirect: "error", headers: { Accept: "text/html,application/pdf;q=0.9" }, signal: AbortSignal.timeout(15_000) }); if (!response.ok || Number(response.headers.get("content-length") || 0) > 512_000) return ""; return await boundedText(response, 512_000); } catch { return ""; } }
 async function boundedText(response: Response, maximum: number) { const reader = response.body?.getReader(); if (!reader) return ""; const chunks: Uint8Array[] = []; let size = 0; try { while (true) { const { done, value } = await reader.read(); if (done) break; size += value.byteLength; if (size > maximum) { await reader.cancel(); return ""; } chunks.push(value); } } finally { reader.releaseLock(); } const bytes = new Uint8Array(size); let offset = 0; for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; } return new TextDecoder().decode(bytes); }
