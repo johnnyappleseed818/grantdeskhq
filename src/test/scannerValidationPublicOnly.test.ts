@@ -78,4 +78,54 @@ describe("public-only scanner validation", () => {
       scannerValidatedContact: expect.objectContaining({ title: "Executive Director", email: "avery@example.org", sourceUrl: "https://example.org/staff" })
     }));
   });
+
+  it("accepts a verified operating-name variant only when every distinctive regional identity token remains on the official site", async () => {
+    const target = {
+      ...seed("channel_seed_cccccccccccccccccccccccc", "https://funder.example/award"),
+      organization: "Ronald McDonald House Charities of the Four States",
+      segment: "DIRECT" as const,
+      organizationDomain: "example.org"
+    };
+    persistence.listGtmChannelSeeds.mockResolvedValue([target]);
+    vi.stubGlobal("fetch", vi.fn(async (input: string | URL) => {
+      const url = String(input);
+      const award = "Ronald McDonald House Charities of the Four States received a grant for reporting compliance.";
+      const root = `<meta property="og:site_name" content="Ronald McDonald House Four States"><p>Ronald McDonald House Four States supports families.</p><a href="/staff">Staff</a>`;
+      const staff = `<meta property="og:site_name" content="Ronald McDonald House Four States"><p>Ronald McDonald House Four States Avery Example Executive Director avery@example.org</p>`;
+      return new Response(url.includes("funder.example") ? award : url.endsWith("/staff") ? staff : root, { status: 200, headers: { "content-length": "260" } });
+    }));
+
+    const result = await validateScannerSourceSeedsWithScrapeGraph({}, { onlyCanonicalRecordIds: [target.id], allowPaidFallback: false });
+
+    expect(result).toMatchObject({ selected: 1, validated: 1, deferred: 0 });
+    expect(persistence.saveGtmChannelSeed).toHaveBeenCalledWith(expect.objectContaining({
+      id: target.id,
+      lifecycle: "EVIDENCE_QUALIFIED",
+      organizationDomain: "example.org",
+      scannerValidatedContact: expect.objectContaining({ email: "avery@example.org", sourceUrl: "https://example.org/staff" })
+    }));
+  });
+
+  it("does not treat a different regional affiliate as the legal-name variant", async () => {
+    const target = {
+      ...seed("channel_seed_dddddddddddddddddddddddd", "https://funder.example/award"),
+      organization: "Ronald McDonald House Charities of the Four States",
+      segment: "DIRECT" as const,
+      organizationDomain: "example.org"
+    };
+    persistence.listGtmChannelSeeds.mockResolvedValue([target]);
+    vi.stubGlobal("fetch", vi.fn(async (input: string | URL) => {
+      const url = String(input);
+      const award = "Ronald McDonald House Charities of the Four States received a grant for reporting compliance.";
+      const root = `<meta property="og:site_name" content="Ronald McDonald House Dallas"><p>Ronald McDonald House Dallas supports families.</p>`;
+      return new Response(url.includes("funder.example") ? award : root, { status: 200, headers: { "content-length": "220" } });
+    }));
+
+    const result = await validateScannerSourceSeedsWithScrapeGraph({}, { onlyCanonicalRecordIds: [target.id], allowPaidFallback: false });
+
+    expect(result).toMatchObject({ selected: 1, validated: 0, deferred: 1 });
+    expect(provider.readBalance).not.toHaveBeenCalled();
+    expect(provider.extract).not.toHaveBeenCalled();
+    expect(persistence.saveGtmChannelSeed).toHaveBeenCalledWith(expect.objectContaining({ id: target.id, lifecycle: "ROLE_UNRESOLVED", rejectionReason: "OFFICIAL_DOMAIN_NOT_INDEPENDENTLY_VERIFIED_PUBLIC_ONLY" }));
+  });
 });
