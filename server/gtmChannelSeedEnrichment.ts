@@ -1,7 +1,7 @@
 import { InstantlyApiError, InstantlyClient, instantlyConfig, redactedInstantlyDiagnostic } from "./instantly.ts";
 import { listGtmChannelSeeds, listGtmScannerRecoveryCohorts, reserveGtmChannelSeedEnrichmentSubmission, saveGtmChannelSeed, type GtmScannerRecoveryCohort } from "./persistence.ts";
 import { recordInstantlyVerifiedGtmContact } from "./contactEnrichment.ts";
-import { scannerScrapeGraphPageLimit } from "./gtmScrapeGraphEnrichment.ts";
+import { hasOfficialPublishedContactForVerification, scannerScrapeGraphPageLimit, verifyOfficialPublishedScannerContacts } from "./gtmScrapeGraphEnrichment.ts";
 import type { ChannelSeedRecord } from "../src/lib/gtmChannelSeeds.ts";
 
 export type ChannelSeedEnrichmentSegment = "DIRECT" | "PARTNER";
@@ -42,6 +42,14 @@ export async function enrichChannelSeedsWithInstantly(segment: ChannelSeedEnrich
   const allSeeds = await normalizePersistedProviderNoResultSeeds(await listGtmChannelSeeds());
   const cohorts = await listGtmScannerRecoveryCohorts();
   const recoveryVersion = superSearchAccessRecoveryVersion(env);
+  const publishedContacts = allSeeds
+    .filter((seed) => hasOfficialPublishedContactForVerification(seed, segment))
+    .sort((left, right) => left.importedAt.localeCompare(right.importedAt) || left.id.localeCompare(right.id))
+    .slice(0, superSearchBatchLimit(env));
+  // An auditable first-party work address must reach the verifier before this
+  // worker evaluates paid SuperSearch. This keeps a paused discovery balance
+  // from starving independently evidenced candidates.
+  if (publishedContacts.length) return verifyOfficialPublishedScannerContacts(segment, publishedContacts, env);
   const eligible = prioritizeChannelSeedEnrichmentCandidates(allSeeds, cohorts, segment, recoveryVersion);
   const seeds = eligible.slice(0, superSearchBatchLimit(env));
   if (!config.integrationEnabled || !config.apiKeyConfigured) return { segment, selected: seeds.length, previewCount: null, submitted: 0, resourceId: null, providerStatus: null, blocked: "INSTANTLY_NOT_CONFIGURED" };

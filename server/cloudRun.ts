@@ -486,7 +486,7 @@ async function handleGtmChannelSeedEnrich(request: IncomingMessage, response: Se
   const input = await readJson(request) as { segment?: unknown };
   if (input.segment !== "DIRECT" && input.segment !== "PARTNER") return json(response, 400, { error: "segment must be DIRECT or PARTNER." });
   const result = await enrichChannelSeedsWithInstantly(input.segment);
-  const provider = result.providerStatus === "HUNTER_COMPLETED" ? "hunter" : result.providerStatus === "SCRAPEGRAPH_INSTANTLY_VERIFICATION" ? "scrapegraphai+instantly_email_verification" : "instantly_supersearch";
+  const provider = result.providerStatus === "HUNTER_COMPLETED" ? "hunter" : result.providerStatus === "SCRAPEGRAPH_INSTANTLY_VERIFICATION" ? "scrapegraphai+instantly_email_verification" : result.providerStatus === "INSTANTLY_EMAIL_VERIFICATION" ? "official_public_source+instantly_email_verification" : "instantly_supersearch";
   console.info(JSON.stringify({ event: "GTM_CHANNEL_SEED_ENRICHMENT", provider, segment: result.segment, selected: result.selected, previewCount: result.previewCount, verifiedContacts: provider === "hunter" || provider.startsWith("scrapegraphai") ? result.submitted : null, pendingVerification: "pendingVerification" in result ? result.pendingVerification : null, noPublishedContact: "noPublishedContact" in result ? result.noPublishedContact : null, submitted: result.submitted, resourceIdPresent: Boolean(result.resourceId), blocked: result.blocked, timestamp: new Date().toISOString() }));
   return json(response, 200, result);
 }

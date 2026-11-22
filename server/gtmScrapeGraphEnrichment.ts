@@ -9,10 +9,63 @@ import type { ChannelSeedRecord } from "../src/lib/gtmChannelSeeds.ts";
 export type ScannerScrapeGraphEnrichmentResult = { segment: "DIRECT" | "PARTNER"; selected: number; previewCount: null; submitted: number; resourceId: null; providerStatus: string; blocked: string | null; pendingVerification: number; noPublishedContact: number; };
 const officialContactPath = /\/(?:staff|team|leadership|people|about|contact|finance|grants|who-we-are|our-team)(?:\/|$)/i;
 
+/** A contact captured from an audited first-party page is deliberately routed
+ * to the existing verifier before any paid discovery path is considered. */
+export function hasOfficialPublishedContactForVerification(seed: ChannelSeedRecord, segment: "DIRECT" | "PARTNER") {
+  const contact = seed.scannerValidatedContact;
+  const email = String(contact?.email || "").trim().toLowerCase();
+  const domain = String(seed.organizationDomain || "").trim().toLowerCase();
+  return seed.segment === segment
+    && seed.lifecycle === "EVIDENCE_QUALIFIED"
+    && Boolean(email && domain && email.endsWith(`@${domain}`) && publicUrl(contact?.sourceUrl || "") && roleFits(segment, String(contact?.title || "")));
+}
+
+/** This path never loads ScrapeGraph configuration, probes its balance, or
+ * extracts a contact. It only submits an already-published work address to
+ * Instantly's existing verification gate. */
+export async function verifyOfficialPublishedScannerContacts(segment: "DIRECT" | "PARTNER", seeds: ChannelSeedRecord[], env: NodeJS.ProcessEnv = process.env): Promise<ScannerScrapeGraphEnrichmentResult> {
+  const config = instantlyConfig(env);
+  const result: ScannerScrapeGraphEnrichmentResult = { segment, selected: seeds.length, previewCount: null, submitted: 0, resourceId: null, providerStatus: "INSTANTLY_EMAIL_VERIFICATION", blocked: null, pendingVerification: 0, noPublishedContact: 0 };
+  if (!config.integrationEnabled || !config.apiKeyConfigured) return { ...result, blocked: "INSTANTLY_NOT_CONFIGURED" };
+  const client = new InstantlyClient(config, env.INSTANTLY_API_KEY || "");
+  for (const seed of seeds) {
+    const now = new Date().toISOString();
+    const contact = seed.scannerValidatedContact;
+    if (!contact?.email || !hasOfficialPublishedContactForVerification(seed, segment)) { result.noPublishedContact++; continue; }
+    const email = contact.email.trim().toLowerCase();
+    try {
+      const verification = await client.ensureEmailVerification(email);
+      const status = verificationDisposition(verification);
+      const verificationId = stableVerificationId(email);
+      if (status === "PENDING") {
+        await saveGtmChannelSeed({ ...seed, lifecycle: "EVIDENCE_QUALIFIED", scrapeGraphVerificationJobId: verificationId, scrapeGraphVerificationStatus: "PENDING", scrapeGraphVerificationSubmittedAt: seed.scrapeGraphVerificationSubmittedAt || now, scrapeGraphVerificationLastCheckedAt: now, enrichmentProvider: "official_public_source+instantly_email_verification", enrichmentProviderStatus: "PROCESSING", enrichmentResult: "A published first-party work address is awaiting Instantly verification. Provider acceptance is not a verified email and cannot create READY inventory.", enrichmentLastCheckedAt: now, enrichmentUpdatedAt: now });
+        result.pendingVerification++; continue;
+      }
+      if (status !== "VERIFIED") {
+        await saveGtmChannelSeed({ ...seed, lifecycle: "ENRICHMENT_FAILED", rejectionReason: `INSTANTLY_VERIFICATION_${status}`, scrapeGraphVerificationJobId: verificationId, scrapeGraphVerificationStatus: status, scrapeGraphVerificationLastCheckedAt: now, enrichmentProvider: "official_public_source+instantly_email_verification", enrichmentProviderStatus: "FAILED", enrichmentResult: "The published first-party work address did not pass Instantly verification. No campaign enrollment occurred.", enrichmentLastProviderError: `INSTANTLY_VERIFICATION_${status}`, enrichmentLastCheckedAt: now, enrichmentUpdatedAt: now, enrichmentTerminalAt: now });
+        continue;
+      }
+      const record = await recordInstantlyVerifiedGtmContact({ prospectChannel: segment === "DIRECT" ? "DIRECT_NONPROFIT" : "PARTNER_ACCOUNTING", organization: seed.organization, organizationDomain: seed.organizationDomain!, domainSourceUrl: seed.officialOrganizationEvidenceUrl || seed.sourceUrl, person: { firstName: contact.firstName, lastName: contact.lastName, fullName: contact.fullName, currentTitle: contact.title, titleSourceUrl: contact.sourceUrl, titleObservedAt: contact.observedAt, responsibilityEvidence: "An audited official organization page explicitly publishes this current role-fit work address." } }, email, verificationId, contact.sourceUrl);
+      if (!record.readyForHumanApproval) {
+        await saveGtmChannelSeed({ ...seed, lifecycle: "ENRICHMENT_FAILED", rejectionReason: record.verification.readyBlocker || "CANONICAL_CONTACT_GATE_REJECTED", scrapeGraphVerificationJobId: verificationId, scrapeGraphVerificationStatus: "VERIFIED", scrapeGraphVerificationLastCheckedAt: now, enrichmentProvider: "official_public_source+instantly_email_verification", enrichmentProviderStatus: "FAILED", enrichmentResult: "Instantly verified the published first-party work address, but a canonical suppression, prior-contact, organization, role, or segment gate rejected it. No enrollment occurred.", enrichmentLastProviderError: record.verification.readyBlocker || "CANONICAL_CONTACT_GATE_REJECTED", enrichmentLastCheckedAt: now, enrichmentUpdatedAt: now, enrichmentTerminalAt: now });
+        continue;
+      }
+      await saveGtmChannelSeed({ ...seed, lifecycle: "VERIFIED", rejectionReason: null, scrapeGraphVerificationJobId: verificationId, scrapeGraphVerificationStatus: "VERIFIED", scrapeGraphVerificationLastCheckedAt: now, enrichmentProvider: "official_public_source+instantly_email_verification", enrichmentProviderStatus: "COMPLETED", enrichmentResult: "An official organization page published a role-fit work address and Instantly verification passed. Canonical suppression, deduplication, capacity, and clean-campaign handoff gates remain required.", enrichmentLastProviderError: null, enrichmentLastCheckedAt: now, enrichmentUpdatedAt: now, enrichmentTerminalAt: null });
+      result.submitted++;
+    } catch (error) {
+      await defer(seed, "INSTANTLY_EMAIL_VERIFICATION_UNAVAILABLE", now, null, null, safeError(error), "official_public_source+instantly_email_verification");
+      result.pendingVerification++;
+    }
+  }
+  return result;
+}
+
 /** Scanner identities are read only from the organization-controlled public
  * page. Instantly's standalone verifier owns email verification; this path
  * cannot enroll a campaign or send a message. */
 export async function enrichValidatedScannerSeedsWithScrapeGraph(segment: "DIRECT" | "PARTNER", seeds: ChannelSeedRecord[], env: NodeJS.ProcessEnv = process.env): Promise<ScannerScrapeGraphEnrichmentResult> {
+  const publishedContacts = seeds.filter((seed) => hasOfficialPublishedContactForVerification(seed, segment));
+  if (publishedContacts.length === seeds.length && publishedContacts.length) return verifyOfficialPublishedScannerContacts(segment, publishedContacts, env);
   const config = instantlyConfig(env);
   const scrapeGraph = scrapeGraphRuntimeConfiguration(env);
   const result: ScannerScrapeGraphEnrichmentResult = { segment, selected: seeds.length, previewCount: null, submitted: 0, resourceId: null, providerStatus: "SCRAPEGRAPH_INSTANTLY_VERIFICATION", blocked: null, pendingVerification: 0, noPublishedContact: 0 };
@@ -74,7 +127,7 @@ export async function enrichValidatedScannerSeedsWithScrapeGraph(segment: "DIREC
 }
 
 export function verificationDisposition(value: { verification_status?: string; catch_all?: boolean | string }) { const raw = String(value.verification_status || "").trim().toLowerCase(); const catchAll = value.catch_all === true || String(value.catch_all).toLowerCase() === "true"; if (catchAll) return "ACCEPT_ALL"; if (["verified", "valid", "deliverable"].includes(raw)) return "VERIFIED"; if (["pending", "processing", "queued", "in_progress", ""].includes(raw)) return "PENDING"; if (["invalid", "undeliverable", "not_found"].includes(raw)) return "INVALID"; if (["risky", "risky_email"].includes(raw)) return "RISKY"; return "UNKNOWN"; }
-async function defer(seed: ChannelSeedRecord, reason: string, now: string, httpStatus: number | null = null, requestId: string | null = null, detail?: string) { await saveGtmChannelSeed({ ...seed, lifecycle: "EVIDENCE_QUALIFIED", enrichmentProvider: "scrapegraphai+instantly_email_verification", enrichmentProviderStatus: "PROCESSING", enrichmentLastProviderError: `${reason}${httpStatus ? `_HTTP_${httpStatus}` : ""}${requestId ? `_REQUEST_${requestId}` : ""}`.slice(0, 500), enrichmentResult: detail || "The contact remains deferred. No generated email, campaign handoff, or send was attempted.", enrichmentLastCheckedAt: now, enrichmentUpdatedAt: now }); }
+async function defer(seed: ChannelSeedRecord, reason: string, now: string, httpStatus: number | null = null, requestId: string | null = null, detail?: string, provider = "scrapegraphai+instantly_email_verification") { await saveGtmChannelSeed({ ...seed, lifecycle: "EVIDENCE_QUALIFIED", enrichmentProvider: provider, enrichmentProviderStatus: "PROCESSING", enrichmentLastProviderError: `${reason}${httpStatus ? `_HTTP_${httpStatus}` : ""}${requestId ? `_REQUEST_${requestId}` : ""}`.slice(0, 500), enrichmentResult: detail || "The contact remains deferred. No generated email, campaign handoff, or send was attempted.", enrichmentLastCheckedAt: now, enrichmentUpdatedAt: now }); }
 function stableVerificationId(email: string) { return `instantly_verification_${createHash("sha256").update(email).digest("hex").slice(0, 32)}`; }
 function stableId(seedId: string) { return `scrapegraph_${createHash("sha256").update(seedId).digest("hex").slice(0, 24)}`; }
 function roleFits(segment: "DIRECT" | "PARTNER", title: string) { return segment === "DIRECT" ? /\b(cfo|finance|controller|grants|executive director|chief operating)\b/i.test(title) : /\b(founder|ceo|partner|principal|fractional cfo|director)\b/i.test(title); }

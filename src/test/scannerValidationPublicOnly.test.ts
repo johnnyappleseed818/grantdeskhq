@@ -56,4 +56,26 @@ describe("public-only scanner validation", () => {
     expect(persistence.saveGtmChannelSeed).toHaveBeenCalledTimes(1);
     expect(persistence.saveGtmChannelSeed).toHaveBeenCalledWith(expect.objectContaining({ id: target.id, lifecycle: "EVIDENCE_QUALIFIED", organizationDomain: "myowf.org", qualificationProvider: "independent_public_source" }));
   });
+
+  it("carries one explicitly published same-domain executive address forward for verification without fallback extraction", async () => {
+    const target = { ...seed("channel_seed_bbbbbbbbbbbbbbbbbbbbbbbb", "https://example.org/award"), organization: "Example Grant Nonprofit", segment: "DIRECT" as const, organizationDomain: "example.org" };
+    persistence.listGtmChannelSeeds.mockResolvedValue([target]);
+    vi.stubGlobal("fetch", vi.fn(async (input: string | URL) => {
+      const url = String(input);
+      const root = '<meta property="og:site_name" content="Example Grant Nonprofit"><script type="application/ld+json">{"name":"Example Grant Nonprofit","@type":"Organization"}</script><p>Grant reporting and budget compliance.</p><a href="/staff">Staff</a>';
+      const staff = '<meta property="og:site_name" content="Example Grant Nonprofit"><p>Avery Example Executive Director avery@example.org</p>';
+      return new Response(url.endsWith("/staff") ? staff : root, { status: 200, headers: { "content-length": "260" } });
+    }));
+
+    const result = await validateScannerSourceSeedsWithScrapeGraph({}, { onlyCanonicalRecordIds: [target.id], allowPaidFallback: false });
+
+    expect(result).toMatchObject({ selected: 1, validated: 1, deferred: 0 });
+    expect(provider.readBalance).not.toHaveBeenCalled();
+    expect(provider.extract).not.toHaveBeenCalled();
+    expect(persistence.saveGtmChannelSeed).toHaveBeenCalledWith(expect.objectContaining({
+      id: target.id,
+      lifecycle: "EVIDENCE_QUALIFIED",
+      scannerValidatedContact: expect.objectContaining({ title: "Executive Director", email: "avery@example.org", sourceUrl: "https://example.org/staff" })
+    }));
+  });
 });
