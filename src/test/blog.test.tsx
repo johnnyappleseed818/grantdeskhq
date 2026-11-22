@@ -25,10 +25,10 @@ describe("public GrantDeskHQ blog", () => {
 
   it("renders a discoverable article with source links and a self-service CTA", () => {
     render(<MemoryRouter initialEntries={["/blog/post-award-grant-reporting-checklist"]}><Routes><Route path="/blog/:slug" element={<BlogPostPage />} /><Route path="/pricing" element={<div>Pricing</div>} /></Routes></MemoryRouter>);
-    expect(screen.getByRole("heading", { name: /post-award grant reporting checklist/i })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: /which budget goes in a grant report/i })).toBeInTheDocument();
     expect(screen.getByRole("link", { name: /start your free first award/i })).toHaveAttribute("href", "/assessment");
     expect(screen.getByRole("link", { name: /view self-service plans/i })).toHaveAttribute("href", "/pricing");
-    expect(screen.getByRole("link", { name: /uniform administrative requirements/i })).toHaveAttribute("href", expect.stringMatching(/^https:\/\//));
+    expect(screen.getByRole("link", { name: /schumann fund for new jersey report/i })).toHaveAttribute("href", expect.stringMatching(/^https:\/\//));
     expect(screen.getByRole("link", { name: "All resources" })).toHaveAttribute("href", "/resources");
   });
 
@@ -78,7 +78,7 @@ describe("public GrantDeskHQ blog", () => {
     expect(screen.getByRole("heading", { name: "Guides & articles" })).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "Templates & checklists" })).toBeInTheDocument();
     expect(screen.getByRole("link", { name: /why does the report still need approval/i })).toHaveAttribute("href", "/blog/budget-to-actual-grant-reporting-workflow");
-    expect(screen.getByRole("link", { name: /practical post-award grant reporting checklist/i })).toHaveAttribute("href", "/blog/post-award-grant-reporting-checklist");
+    expect(screen.getByRole("link", { name: /which budget goes in a grant report/i })).toHaveAttribute("href", "/blog/post-award-grant-reporting-checklist");
     expect(screen.getByRole("link", { name: "Try GrantDeskHQ with one award" })).toHaveAttribute("href", "/assessment");
     expect(document.title).toBe("Post-Award Grant Reporting Resources | GrantDeskHQ");
     expect(document.querySelector("link[rel=canonical]")?.getAttribute("href")).toBe("https://grantdeskhq.com/resources");

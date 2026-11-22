@@ -34,31 +34,57 @@ export const WORKED_EXAMPLE_FINANCIAL_TABLE = {
 export const BLOG_POSTS: BlogPost[] = [
   {
     slug: "post-award-grant-reporting-checklist",
-    title: "A practical post-award grant reporting checklist for nonprofit finance teams",
-    description: "Turn an award agreement, approved budget, accounting export, program update, and evidence into a reviewable grant-reporting workflow.",
+    title: "Which budget goes in a grant report?",
+    seoTitle: "Which budget goes in a grant report? A post-award checklist",
+    description: "Use the approved award budget for the reporting period, map actuals to its categories, and keep missing evidence visible before drafting a funder explanation.",
     publishedAt: "2026-08-16",
-    readingMinutes: 6,
+    updatedAt: "2026-11-22",
+    readingMinutes: 7,
     resourceCategory: "checklist",
     sources: [
-      { title: "Uniform Administrative Requirements, Cost Principles, and Audit Requirements for Federal Awards (2 CFR Part 200)", url: "https://www.ecfr.gov/current/title-2/subtitle-A/chapter-II/part-200" },
-      { title: "Grants.gov applicant resources", url: "https://www.grants.gov/applicants/applicant-resources" }
+      { title: "Schumann Fund for New Jersey Report (official PDF form)", url: "https://schumannfund.org/wp-content/uploads/2025/05/Schumann-Fund-for-NJ-Report.pdf" },
+      { title: "Schumann Fund for New Jersey application procedures and reporting requirements", url: "https://schumannfund.org/grantmaking/application-procedures/" },
+      { title: "Uniform Administrative Requirements, Cost Principles, and Audit Requirements for Federal Awards (2 CFR Part 200)", url: "https://www.ecfr.gov/current/title-2/subtitle-A/chapter-II/part-200" }
     ],
     sections: [
-      { heading: "Start with the controlling documents", paragraphs: [
-        "Post-award reporting starts before the first narrative is drafted. Put the executed award agreement, approved budget, amendments, reporting instructions, and submission records in one controlled packet. Those documents, rather than a generic checklist, define the reporting period, required schedules, approval rules, certifications, and deadlines for a particular award.",
-        "Create an obligation register that names each required deliverable, the owner, the due date, the source location, and the evidence needed to support it. When a requirement is unclear, record an evidence gap rather than treating an assumption as a fact. This gives finance, grants, and program staff the same starting point."
+      { heading: "Use the approved award budget—not the organization’s annual budget", paragraphs: [
+        "The budget in a grant report is the approved budget for that award and reporting period, including an approved amendment if one exists. It is not automatically the organization-wide operating budget, a current internal forecast, or the proposal budget that preceded the signed award. Map actuals from the accounting records to the categories the funder approved, then retain the mapping and any exclusions for review.",
+        "Schumann Fund for New Jersey provides a useful concrete example. Its report form asks a general-operating grantee to compare actual organizational revenue and expenditure with the approved organizational budget; a program/project grantee compares actual program/project revenue and expenditure with the approved program/project budget. The award letter and current form control for a particular Schumann grant; other funders may require a different basis."
       ]},
-      { heading: "Reconcile money before writing narrative", paragraphs: [
-        "A useful grant report connects the approved budget to the accounting export. Map ledger activity to the funder categories, isolate open mapping decisions, and calculate budget-to-actual variances from the underlying records. Keep a separate note for any amendment, prior approval, match requirement, or cost question that needs a source check.",
-        "Do not use narrative language to smooth over an unresolved financial issue. A concise variance explanation should identify what changed, why it changed, what evidence supports the explanation, and whether the award terms require further action. That is more reliable than rebuilding the same explanation in every spreadsheet."
+      { heading: "A balanced fictional example", paragraphs: [
+        "This is a fictional example, not a customer result or a funder instruction. Neighborhood Learning Lab—Synthetic Example has a $60,000 approved program budget for April 1–June 30. Its fictional ledger is mapped to the award categories below. Actual minus approved is the variance convention.",
+        "The totals balance: $32,000 + $16,000 + $8,000 + $4,000 = $60,000 in both columns. A balanced total does not remove the need to check category-level terms, amendments, and supporting records."
+      ], table: {
+        caption: "Fictional balanced-budget example — April 1–June 30; USD; variance = actual minus approved budget.",
+        headers: ["Approved award category", "Approved period budget", "Actual mapped spend", "Variance"],
+        rows: [
+          ["Personnel", "$32,000", "$32,000", "$0"],
+          ["Program materials", "$16,000", "$16,000", "$0"],
+          ["Facility and technology", "$8,000", "$8,000", "$0"],
+          ["Evaluation", "$4,000", "$4,000", "$0"],
+          ["Total", "$60,000", "$60,000", "$0"]
+        ]
+      }},
+      { heading: "Copy this comparison table before you start", paragraphs: [
+        "Copy the table into the report workpaper and replace the example with the documents for the actual award. Leave a row open when a budget version, amendment, or mapping decision is not yet supported."
+      ], table: {
+        caption: "Copyable comparison table — use the governing award documents for the final decision.",
+        headers: ["Document or number", "Use in the grant report?", "Why / review step"],
+        rows: [
+          ["Executed award budget for the report period", "Yes", "Primary comparison baseline."],
+          ["Approved budget amendment or funder approval", "Yes", "Use only when it applies to the reporting period and category."],
+          ["Ledger actuals mapped to award categories", "Yes", "Keep the mapping, exclusions, and reconciliation source."],
+          ["Organization-wide annual operating budget", "Only if the award/form requests it", "Do not substitute it for a project budget."],
+          ["Current internal forecast", "Usually no", "A planning tool is not automatically the approved reporting baseline."]
+        ]
+      }},
+      { heading: "Check missing evidence before writing the funder explanation", paragraphs: [
+        "Before writing a variance explanation, identify the approved budget version, the period ledger or accounting export, the account-to-award mapping, and the source for each material program claim. If a change needs funder approval, keep the approval request or response with the report packet. A ledger line alone is not independent proof of payment, allowability, or program performance.",
+        "For the fictional example, a reviewer would still ask for the underlying GL detail, original financial support, the approved award or amendment, and the program record behind any narrative claim. Mark missing items as open instead of making a plausible explanation sound verified."
       ]},
-      { heading: "Build evidence while work happens", paragraphs: [
-        "Evidence collection becomes difficult when it is postponed until the deadline. Associate material claims with dated program records, invoice support, payroll allocations, attendance exports, deliverables, or approved correspondence as the work occurs. The goal is not to collect every file; it is to make each material statement reviewable.",
-        "Keep missing support visible. A report draft can be useful even when incomplete if it distinguishes source-backed statements from items that still need confirmation. That preserves professional review and gives the team a focused follow-up list."
-      ]},
-      { heading: "Use a repeatable review gate", paragraphs: [
-        "Before submission, compare the draft to the current award terms. Confirm dates, reporting periods, budget categories, required metrics, attachments, and certifications from the primary documents. General guidance can help organize the process, but funder-specific instructions always control.",
-        "GrantDeskHQ helps nonprofit teams assemble a source-linked post-award workflow from their own agreement, accounting data, program update, and evidence. You can start self-service with a first report without scheduling a sales call."
+      { heading: "Run a short review gate", paragraphs: [
+        "Confirm the report period, budget basis, category mapping, variance calculations, narrative sources, required attachments, and authorized submitter against the actual award package. General federal guidance can organize the work, but the funder’s current agreement and instructions control.",
+        "GrantDeskHQ can help your team organize one award’s agreement, approved budget, actuals, program update, and evidence into a reviewable first draft. The team remains responsible for review and submission."
       ]}
     ]
   },

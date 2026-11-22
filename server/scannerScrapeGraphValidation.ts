@@ -6,6 +6,7 @@ import type { ChannelSeedRecord } from "../src/lib/gtmChannelSeeds.ts";
 
 type Outcome = { canonicalRecordId: string; segment: ChannelSeedRecord["segment"]; disposition: "QUALIFIED" | "DEFERRED" | "REJECTED"; reason: string; providerHttpStatus?: number | null; providerRequestId?: string | null };
 export type ScannerSourceValidationOptions = { onlyCanonicalRecordIds?: readonly string[]; allowPaidFallback?: boolean };
+const officialContactPath = /\/(?:staff|team|leadership|people|about|contact|finance|grants|who-we-are|our-team)(?:\/|$)/i;
 
 /** Scanner and structured-award rows are organization research only. Direct,
  * independently fetched public evidence is the normal qualification route.
@@ -297,6 +298,7 @@ export function scannerDiscoverySourceMatchesClaimedDomain(
 
 async function qualifyWithIndependentOfficialEvidence(seed: ChannelSeedRecord, official: URL, now: string) {
   const domain = official.hostname.toLowerCase().replace(/^www\./, "");
+  const contact = await findExplicitPublishedOfficialContact(seed, official, domain, now);
   await saveGtmChannelSeed({
     ...seed,
     lifecycle: "EVIDENCE_QUALIFIED",
@@ -309,13 +311,74 @@ async function qualifyWithIndependentOfficialEvidence(seed: ChannelSeedRecord, o
     validationLastAttemptAt: now,
     validationNextAttemptAt: null,
     rejectionReason: null,
-    enrichmentProvider: null,
-    enrichmentProviderStatus: null,
-    enrichmentResult: "Discovery evidence and an independently fetched official organization page support qualification. Instantly contact discovery and completed email verification remain required before readiness.",
+    scannerValidatedContact: contact,
+    enrichmentProvider: contact ? "official_public_source" : null,
+    enrichmentProviderStatus: contact ? "PROCESSING" : null,
+    enrichmentResult: contact
+      ? "An independently fetched official organization page explicitly publishes a current role-fit work email. Instantly standalone verification remains required before readiness."
+      : "Discovery evidence and an independently fetched official organization page support qualification. A current role-fit work email remains unresolved; no paid contact discovery was performed.",
     enrichmentUpdatedAt: now,
     qualificationReasons: [...seed.qualificationReasons, "Independent official organization page confirms the organization identity and domain."]
   });
 }
+
+/** Reads at most three HTTPS pages on an already-verified official host. This
+ * is evidence collection only: a returned address still requires the existing
+ * Instantly verification and canonical suppression gates. */
+async function findExplicitPublishedOfficialContact(seed: ChannelSeedRecord, official: URL, domain: string, observedAt: string): Promise<NonNullable<ChannelSeedRecord["scannerValidatedContact"]> | null> {
+  const pages = await boundedOfficialContactPages(official, 3);
+  const candidates: Array<NonNullable<ChannelSeedRecord["scannerValidatedContact"]>> = [];
+  for (const page of pages) {
+    const document = await publicDocument(new URL(page));
+    const contact = explicitlyPublishedRoleFitContact(document, seed, domain, page, observedAt);
+    if (contact) candidates.push(contact);
+  }
+  const distinct = [...new Map(candidates.map((contact) => [String(contact.email || "").toLowerCase(), contact])).values()];
+  return distinct.length === 1 ? distinct[0]! : null;
+}
+
+async function boundedOfficialContactPages(official: URL, maximum: number): Promise<string[]> {
+  const root = canonicalOfficialPage(official);
+  if (!root || maximum < 1) return [];
+  const document = await publicDocument(official);
+  const pages = [root];
+  for (const match of document.matchAll(/<a\b[^>]*\bhref\s*=\s*["']([^"'#?]+)["'][^>]*>/gi)) {
+    if (pages.length >= maximum) break;
+    try {
+      const candidate = new URL(match[1]!, official);
+      const page = canonicalOfficialPage(candidate);
+      if (page && candidate.hostname === official.hostname && officialContactPath.test(candidate.pathname) && !pages.includes(page)) pages.push(page);
+    } catch { /* Untrusted markup is not evidence. */ }
+  }
+  return pages.sort((left, right) => officialContactPagePriority(left) - officialContactPagePriority(right) || left.localeCompare(right));
+}
+
+function explicitlyPublishedRoleFitContact(document: string, seed: ChannelSeedRecord, domain: string, sourceUrl: string, observedAt: string): NonNullable<ChannelSeedRecord["scannerValidatedContact"]> | null {
+  if (!document || !supplementalOrganizationNames(seed).some((name) => mentionsOrganization(document.toLowerCase(), name))) return null;
+  const plain = document.replace(/<script\b[^>]*>[\s\S]*?<\/script>|<style\b[^>]*>[\s\S]*?<\/style>|<[^>]+>/gi, " ").replace(/&(?:amp|nbsp|#39|quot);/gi, " ").replace(/\s+/g, " ").trim();
+  const emails = [...plain.matchAll(/\b[A-Z0-9._%+-]+@([A-Z0-9-]+(?:\.[A-Z0-9-]+)+)\b/gi)].map((match) => ({ email: match[0]!.toLowerCase(), at: match.index || 0, host: match[1]!.toLowerCase() }));
+  const matches: Array<NonNullable<ChannelSeedRecord["scannerValidatedContact"]>> = [];
+  for (const email of emails) {
+    if (email.host !== domain) continue;
+    const start = Math.max(0, email.at - 260);
+    const end = Math.min(plain.length, email.at + 260);
+    const window = plain.slice(start, end);
+    const titleMatch = /\b(?:chief financial officer|finance director|controller|director of grants|grants manager|director of institutional giving|executive director|chief operating officer|founder|ceo|managing partner|nonprofit practice lead|partner|principal)\b/i.exec(window);
+    if (!titleMatch || !roleFits(seed.segment, titleMatch[0])) continue;
+    const beforeTitle = window.slice(0, titleMatch.index || 0);
+    const nameMatches = [...beforeTitle.matchAll(/\b([A-Z][a-z]+(?:[ '\-][A-Z][a-z]+){1,3})\b/g)].map((match) => match[1]!);
+    const fullName = nameMatches.reverse().find((name) => !/^(email|contact|executive|director|chief|finance|grants|program|staff)$/i.test(name.split(" ")[0] || ""));
+    if (!fullName) continue;
+    const nameParts = fullName.trim().split(/\s+/);
+    if (nameParts.length < 2) continue;
+    matches.push({ firstName: nameParts[0]!, lastName: nameParts.at(-1)!, fullName, title: titleMatch[0], email: email.email, sourceUrl, observedAt });
+  }
+  const distinct = [...new Map(matches.map((contact) => [String(contact.email || "").toLowerCase(), contact])).values()];
+  return distinct.length === 1 ? distinct[0]! : null;
+}
+
+function canonicalOfficialPage(url: URL) { return url.protocol === "https:" && !url.username && !url.password ? `${url.origin}${url.pathname.replace(/\/+$/, "") || "/"}` : null; }
+function officialContactPagePriority(page: string) { const value = new URL(page).pathname.toLowerCase(); const index = ["leadership", "staff", "team", "people", "our-team", "finance", "grants", "contact", "about", "who-we-are"].findIndex((part) => value.includes(part)); return index < 0 ? Number.MAX_SAFE_INTEGER : index; }
 
 /** An account-level fallback condition is not a record-quality failure. Keep
  * the record resumable without burning validation attempts or converting it

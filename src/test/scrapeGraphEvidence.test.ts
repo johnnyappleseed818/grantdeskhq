@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { extractPublicOrganizationEvidence, readScrapeGraphCreditBalance, scrapeGraphBudgetAllowsCall, scrapeGraphRuntimeConfiguration } from "../../server/scrapeGraphEvidence.ts";
-import { selectOfficialContactPages, verificationDisposition } from "../../server/gtmScrapeGraphEnrichment.ts";
+import { hasOfficialPublishedContactForVerification, selectOfficialContactPages, verificationDisposition } from "../../server/gtmScrapeGraphEnrichment.ts";
 
 describe("ScrapeGraphAI scanner acquisition safeguards", () => {
   it("does not attempt a provider call without both an explicit enable flag and server key", async () => {
@@ -42,5 +42,11 @@ describe("ScrapeGraphAI scanner acquisition safeguards", () => {
   it("keeps public-contact traversal on the official HTTPS host and within its bounded page budget", () => {
     const pages = selectOfficialContactPages(new URL("https://example.org/"), `<a href="/team">Team</a><a href="https://example.org/leadership/">Leadership</a><a href="https://evil.example/staff">Unsafe</a><a href="http://example.org/contact">Insecure</a><a href="/news">Irrelevant</a>`, 3);
     expect(pages).toEqual(["https://example.org/leadership", "https://example.org/team"]);
+  });
+
+  it("accepts an explicit Direct executive address only when its official-domain binding is intact", () => {
+    const seed = { segment: "DIRECT", lifecycle: "EVIDENCE_QUALIFIED", organizationDomain: "example.org", scannerValidatedContact: { title: "Executive Director", email: "director@example.org", sourceUrl: "https://example.org/staff" } } as any;
+    expect(hasOfficialPublishedContactForVerification(seed, "DIRECT")).toBe(true);
+    expect(hasOfficialPublishedContactForVerification({ ...seed, scannerValidatedContact: { ...seed.scannerValidatedContact, email: "director@other.example" } }, "DIRECT")).toBe(false);
   });
 });
