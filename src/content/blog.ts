@@ -212,28 +212,45 @@ export const BLOG_POSTS: BlogPost[] = [
   },
   {
     slug: "grant-closeout-checklist",
-    title: "Grant closeout checklist: prepare the final report without losing the evidence trail",
-    description: "A practical closeout checklist for organizing final reporting, financial reconciliation, evidence, records, and human review around the controlling award terms.",
+    title: "30-day grant project closeout: reconcile the ledger before the final report",
+    seoTitle: "30-day grant project closeout checklist: ledger reconciliation worksheet",
+    description: "A practical 30-day closeout guide with a fictional ledger reconciliation, a reusable worksheet, and the evidence to gather before the final report.",
     publishedAt: "2026-08-16",
-    readingMinutes: 7,
+    updatedAt: "2026-11-23",
+    readingMinutes: 8,
     resourceCategory: "checklist",
     sources: [
       { title: "Uniform Administrative Requirements, Cost Principles, and Audit Requirements for Federal Awards (2 CFR Part 200)", url: "https://www.ecfr.gov/current/title-2/subtitle-A/chapter-II/part-200" },
       { title: "Grants.gov applicant resources", url: "https://www.grants.gov/applicants/applicant-resources" }
     ],
     sections: [
-      { heading: "1. Confirm the closeout terms for this award", paragraphs: [
-        "Start with the closeout language in the agreement, amendments, agency notices, and funder instructions. Identify every final report, financial reconciliation, deliverable, certification, return-of-funds instruction, record-retention requirement, and deadline. The timeline and submission route can differ across federal, state, local, and foundation awards, so use the terms for the specific award rather than assuming that another funder workflow applies.",
-        "Put the external dates and internal review dates on a shared calendar. Name an owner for financial close, program results, document collection, agreement review, and final submission. A closeout task is not complete simply because a draft exists; it is complete when the applicable source requirements, review decisions, and submission records are accounted for." ] },
-      { heading: "2. Reconcile the financial position", paragraphs: [
-        "Use the approved budget, amendments, and final accounting export to review the grant-level financial position. Keep the mapping from accounts to budget categories, document allocation methods, and identify unresolved charges or explanations. Confirm which transactions belong in the grant period and which question needs a source check. If funds are unspent or a variance is material, consult the award terms before making a conclusion about disposition or approval.",
-        "Keep the numbers and the narrative separate until both are reviewed. Finance should validate totals and calculations; program and grants staff can provide factual context for activities, timing, and documentation. Do not state that a cost is allowable, approved, or final unless the organization has the relevant support and reviewer decision." ] },
-      { heading: "3. Assemble the final evidence package", paragraphs: [
-        "Collect the agreement, amendments, submitted reports, approved budget versions, accounting exports, calculations, program records, required attachments, correspondence, and submission confirmations in an organized package. Link material report claims to the documents that support them. If a required record is absent, make that gap visible and assign it rather than filling the space with an unsupported statement.",
-        "Retention requirements can vary. For awards subject to federal requirements, consult the applicable regulation and agency guidance as well as the award itself. Your operational archive should make it possible for a future reviewer to identify the final version, see what changed, and trace material values to their source records." ] },
-      { heading: "4. Run the final human review", paragraphs: [
-        "Before submission, compare the package to the current award terms line by line: reporting period, required narrative questions, financial fields, metrics, attachments, signatures, certifications, portal instructions, and due date. Record who reviewed the package and what was resolved. This supports continuity and avoids treating a generated draft as an approved submission.",
-        "GrantDeskHQ helps teams bring award terms, financial data, program updates, and evidence into a reviewable workflow. It does not submit, certify, or approve a report for your organization. Use the Free First Award flow with one award when you want to test how a source-linked draft can support your closeout preparation." ] }
+      { heading: "Start 30 days before the project close", paragraphs: [
+        "Use the award agreement, approved budget, amendments, and funder instructions as the controlling record. They establish the report period, required questions, attachments, approval conditions, submission method, and due date. A 30-day plan is a workback tool—not a substitute for those terms.",
+        "Thirty days out, assign finance the accounting export and category mapping; program staff the activity and outcome sources; and grants staff the agreement check and submission requirements. Fifteen days out, reconcile the ledger and log questions. Five days out, review the narrative, attachments, approvals, and authorized submitter. Keep an owner and source beside every unresolved item rather than treating a finished-looking draft as complete." ] },
+      { heading: "Worked ledger reconciliation — fictional example", paragraphs: [
+        "This example is fictional and uses invented figures. Harbor Street Arts—Synthetic Example has a $40,000 approved project budget for April 1–June 30. Its raw ledger totals $35,500. One $2,500 July transaction is outside the reporting period, so included actuals are $33,000. The $1,000 supplies refund remains negative; removing it would overstate spending.",
+        "The reconciliation answers which entries belong in the period. It does not decide whether an expense is allowable, whether funds may move between categories, or whether a variance needs funder approval. Those decisions depend on the actual award terms and supporting records." ], table: {
+        caption: "Fictional reconciliation — raw ledger $35,500; exclude $2,500 dated after June 30; included actuals $33,000.",
+        headers: ["Approved category", "Approved budget", "Included actuals", "Actual minus budget", "Reconciliation note"],
+        rows: [
+          ["Personnel", "$20,000", "$18,000", "−$2,000", "Two in-period payroll allocations."],
+          ["Program delivery", "$10,000", "$9,000", "−$1,000", "In-period vendor cost; $2,500 July charge excluded."],
+          ["Supplies", "$10,000", "$6,000", "−$4,000", "Includes a $1,000 in-period refund as a negative entry."],
+          ["Total", "$40,000", "$33,000", "−$7,000", "Keep exclusions and their reasons with the workpaper."]
+        ]
+      }},
+      { heading: "Use a reusable closeout worksheet", paragraphs: [
+        "Use one row for each reporting requirement, ledger exclusion, unresolved variance, attachment, or sign-off. Record the source document, period, owner, reviewer, and next action. Keep a missing document as Missing; do not replace it with zero or an unsupported explanation.",
+        "The worksheet is a blank starting point. Replace every fictional example with the award’s approved documents and retain the original exports and mapping used for review." ], links: [
+        { label: "Download the reusable closeout worksheet (CSV)", href: "/resources/downloads/grant-closeout-worksheet.csv" },
+        { label: "See the synthetic budget-versus-actual source packet", href: `${WORKED_EXAMPLE_DOWNLOAD_BASE}/GrantDeskHQ-synthetic-report-kit.zip` }
+      ]},
+      { heading: "Build the evidence packet before writing the final explanation", paragraphs: [
+        "Collect the executed agreement, amendments, approved budget version, period GL or accounting export, category mapping, original financial support, program records, approvals, required attachments, and submission confirmation. Link each material number or claim to its source. A ledger line is not independent proof of payment, allowability, or a program result.",
+        "When a variance needs explanation, first preserve the calculation. Then identify the factual program or finance source that explains the change and any agreement clause or correspondence that governs it. If support or approval is missing, leave it as an open item for the responsible owner." ] },
+      { heading: "Run the final human review", paragraphs: [
+        "Before submission, compare the package with the current award terms: report period, budget basis, category mapping, narrative questions, metrics, attachments, signatures, certifications, portal instructions, and due date. Record who reviewed it and what remains open. This makes a later review possible without implying that a generated draft was approved or submitted.",
+        "GrantDeskHQ helps teams organize one award’s agreement, budget, actuals, program update, and evidence into a reviewable draft. It does not submit, certify, or approve a report. Use the Free First Award flow to test the workflow with one award while your team keeps final review and submission control." ] }
     ]
   },
   {

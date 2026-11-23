@@ -9,7 +9,8 @@ const routes = [
   ["assessment", "Free First Award | GrantDeskHQ"],
   ["contact", "Contact and Feedback | GrantDeskHQ"],
   ["demo", "GrantDeskHQ Interactive Demo | Post-award reporting workflow"],
-  ["blog/post-award-grant-reporting-checklist", "A practical post-award grant reporting checklist for nonprofit finance teams | GrantDeskHQ"],
+  ["blog/post-award-grant-reporting-checklist", "Which budget goes in a grant report? A post-award checklist | GrantDeskHQ"],
+  ["blog/grant-closeout-checklist", "30-day grant project closeout checklist: ledger reconciliation worksheet | GrantDeskHQ"],
   ["blog/post-award-grant-management-software", "What to look for in post-award grant management software | GrantDeskHQ"]
 ];
 const sitemap = await fs.readFile("public/sitemap.xml", "utf8");

@@ -52,6 +52,14 @@ describe("public GrantDeskHQ blog", () => {
     expect(screen.getByRole("link", { name: /start your free first award/i })).toHaveAttribute("href", "/assessment");
   });
 
+  it("publishes the 30-day closeout ledger reconciliation and reusable worksheet", () => {
+    render(<MemoryRouter initialEntries={["/blog/grant-closeout-checklist"]}><Routes><Route path="/blog/:slug" element={<BlogPostPage />} /></Routes></MemoryRouter>);
+    expect(screen.getByRole("heading", { name: /30-day grant project closeout/i })).toBeInTheDocument();
+    expect(screen.getByRole("table")).toHaveTextContent("$33,000");
+    expect(screen.getByRole("link", { name: /reusable closeout worksheet/i })).toHaveAttribute("href", "/resources/downloads/grant-closeout-worksheet.csv");
+    expect(screen.getByRole("link", { name: /start your free first award/i })).toHaveAttribute("href", "/assessment");
+  });
+
   it("uses real public-resource paths in the quarterly-report article", () => {
     render(<MemoryRouter initialEntries={["/blog/grant-progress-report-workflow"]}><Routes><Route path="/blog/:slug" element={<BlogPostPage />} /></Routes></MemoryRouter>);
     expect(screen.getByRole("link", { name: /filled synthetic report packet/i })).toHaveAttribute("href", "/resources/downloads/grant-report-example/GrantDeskHQ-synthetic-report-kit.zip");
@@ -61,7 +69,7 @@ describe("public GrantDeskHQ blog", () => {
   it.each([
     ["turn-grant-agreement-into-reporting-plan", /turn a grant agreement into a practical reporting plan/i],
     ["grant-progress-report-workflow", /completed quarterly grant report/i],
-    ["grant-closeout-checklist", /grant closeout checklist/i],
+    ["grant-closeout-checklist", /30-day grant project closeout/i],
     ["post-award-grant-management-software", /post-award grant management software/i]
   ])("publishes the candidate route %s with unique metadata and internal links", (slug, heading) => {
     render(<MemoryRouter initialEntries={["/blog/" + slug]}><Routes><Route path="/blog/:slug" element={<BlogPostPage />} /></Routes></MemoryRouter>);
