@@ -5,6 +5,13 @@ import { hasOfficialPublishedContactForVerification, scannerScrapeGraphPageLimit
 import type { ChannelSeedRecord } from "../src/lib/gtmChannelSeeds.ts";
 
 export type ChannelSeedEnrichmentSegment = "DIRECT" | "PARTNER";
+export type ChannelSeedEnrichmentOptions = {
+  /** Scheduler-only recovery mode: verify one already-published address without
+   * falling through to paid SuperSearch discovery. */
+  onlyCanonicalRecordId?: string;
+  /** Maximum documented verifier credits this invocation may consume. */
+  verificationCreditCap?: number;
+};
 const titles: Record<ChannelSeedEnrichmentSegment, string[]> = {
   DIRECT: ["CFO", "Finance Director", "Controller", "Director of Grants", "Grants Manager", "Director of Institutional Giving"],
   PARTNER: ["Founder", "CEO", "Managing Partner", "Nonprofit Practice Lead", "Partner", "Principal"]
@@ -37,19 +44,30 @@ export function summarizeChannelSeedLifecycle(seeds: ReadonlyArray<Pick<ChannelS
  * provider-backed work-email route. Instantly SuperSearch is therefore the
  * preferred volume contact source for every evidence-qualified organization;
  * neither provider can touch campaigns here. */
-export async function enrichChannelSeedsWithInstantly(segment: ChannelSeedEnrichmentSegment, env: NodeJS.ProcessEnv = process.env): Promise<ChannelSeedEnrichmentResult> {
+export async function enrichChannelSeedsWithInstantly(segment: ChannelSeedEnrichmentSegment, env: NodeJS.ProcessEnv = process.env, options: ChannelSeedEnrichmentOptions = {}): Promise<ChannelSeedEnrichmentResult> {
   const config = instantlyConfig(env);
   const allSeeds = await normalizePersistedProviderNoResultSeeds(await listGtmChannelSeeds());
   const cohorts = await listGtmScannerRecoveryCohorts();
   const recoveryVersion = superSearchAccessRecoveryVersion(env);
-  const publishedContacts = allSeeds
+  const publishedCandidates = options.onlyCanonicalRecordId
+    ? allSeeds.filter((seed) => seed.id === options.onlyCanonicalRecordId)
+    : allSeeds;
+  const publishedContacts = publishedCandidates
     .filter((seed) => hasOfficialPublishedContactForVerification(seed, segment))
     .sort((left, right) => left.importedAt.localeCompare(right.importedAt) || left.id.localeCompare(right.id))
     .slice(0, superSearchBatchLimit(env));
   // An auditable first-party work address must reach the verifier before this
   // worker evaluates paid SuperSearch. This keeps a paused discovery balance
   // from starving independently evidenced candidates.
-  if (publishedContacts.length) return verifyOfficialPublishedScannerContacts(segment, publishedContacts, env);
+  if (publishedContacts.length) {
+    return options.verificationCreditCap === undefined
+      ? verifyOfficialPublishedScannerContacts(segment, publishedContacts, env)
+      : verifyOfficialPublishedScannerContacts(segment, publishedContacts, env, { creditCap: options.verificationCreditCap });
+  }
+  // A constrained recovery must never turn a missing public contact into a
+  // SuperSearch request. The caller can safely inspect the persisted reason
+  // and leave ordinary batch discovery to the normal scheduler.
+  if (options.onlyCanonicalRecordId) return { segment, selected: 0, previewCount: null, submitted: 0, resourceId: null, providerStatus: "INSTANTLY_EMAIL_VERIFICATION", blocked: "NO_SCOPED_OFFICIAL_PUBLISHED_CONTACT" };
   const eligible = prioritizeChannelSeedEnrichmentCandidates(allSeeds, cohorts, segment, recoveryVersion);
   const seeds = eligible.slice(0, superSearchBatchLimit(env));
   if (!config.integrationEnabled || !config.apiKeyConfigured) return { segment, selected: seeds.length, previewCount: null, submitted: 0, resourceId: null, providerStatus: null, blocked: "INSTANTLY_NOT_CONFIGURED" };

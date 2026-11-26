@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import type { ChannelSeedRecord } from "../lib/gtmChannelSeeds.ts";
 import { extractPublicOrganizationEvidence, readScrapeGraphCreditBalance, scrapeGraphBudgetAllowsCall, scrapeGraphRuntimeConfiguration } from "../../server/scrapeGraphEvidence.ts";
 import { hasOfficialPublishedContactForVerification, selectOfficialContactPages, verificationDisposition } from "../../server/gtmScrapeGraphEnrichment.ts";
 
@@ -45,8 +46,8 @@ describe("ScrapeGraphAI scanner acquisition safeguards", () => {
   });
 
   it("accepts an explicit Direct executive address only when its official-domain binding is intact", () => {
-    const seed = { segment: "DIRECT", lifecycle: "EVIDENCE_QUALIFIED", organizationDomain: "example.org", scannerValidatedContact: { title: "Executive Director", email: "director@example.org", sourceUrl: "https://example.org/staff" } } as any;
+    const seed = { segment: "DIRECT", lifecycle: "EVIDENCE_QUALIFIED", organizationDomain: "example.org", scannerValidatedContact: { firstName: "Avery", lastName: "Example", fullName: "Avery Example", title: "Executive Director", email: "director@example.org", sourceUrl: "https://example.org/staff", observedAt: "2026-11-26T00:00:00.000Z" } } as unknown as ChannelSeedRecord;
     expect(hasOfficialPublishedContactForVerification(seed, "DIRECT")).toBe(true);
-    expect(hasOfficialPublishedContactForVerification({ ...seed, scannerValidatedContact: { ...seed.scannerValidatedContact, email: "director@other.example" } }, "DIRECT")).toBe(false);
+    expect(hasOfficialPublishedContactForVerification({ ...seed, scannerValidatedContact: { firstName: "Avery", lastName: "Example", fullName: "Avery Example", title: "Executive Director", email: "director@other.example", sourceUrl: "https://example.org/staff", observedAt: "2026-11-26T00:00:00.000Z" } }, "DIRECT")).toBe(false);
   });
 });
