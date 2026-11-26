@@ -355,7 +355,13 @@ async function boundedOfficialContactPages(official: URL, maximum: number): Prom
 
 function explicitlyPublishedRoleFitContact(document: string, seed: ChannelSeedRecord, domain: string, sourceUrl: string, observedAt: string): NonNullable<ChannelSeedRecord["scannerValidatedContact"]> | null {
   if (!document || !supplementalOrganizationNames(seed).some((name) => mentionsOrganization(document.toLowerCase(), name))) return null;
-  const plain = document.replace(/<script\b[^>]*>[\s\S]*?<\/script>|<style\b[^>]*>[\s\S]*?<\/style>|<[^>]+>/gi, " ").replace(/&(?:amp|nbsp|#39|quot);/gi, " ").replace(/\s+/g, " ").trim();
+  // Organization sites often publish a work address only in a mailto href.
+  // Materialize a syntactically valid address just after its anchor before
+  // removing markup, while retaining the same-domain, role, name, and
+  // single-candidate gates below. This is evidence collection only; the
+  // address still requires provider verification and canonical acceptance.
+  const withPublishedMailto = document.replace(/(<a\b[^>]*\bhref\s*=\s*["']mailto:([A-Z0-9._%+-]+@[A-Z0-9.-]+)[^>]*>)/gi, (_match, anchor: string, email: string) => `${anchor} ${email} `);
+  const plain = withPublishedMailto.replace(/<script\b[^>]*>[\s\S]*?<\/script>|<style\b[^>]*>[\s\S]*?<\/style>|<[^>]+>/gi, " ").replace(/&(?:amp|nbsp|#39|quot);/gi, " ").replace(/\s+/g, " ").trim();
   const emails = [...plain.matchAll(/\b[A-Z0-9._%+-]+@([A-Z0-9-]+(?:\.[A-Z0-9-]+)+)\b/gi)].map((match) => ({ email: match[0]!.toLowerCase(), at: match.index || 0, host: match[1]!.toLowerCase() }));
   const matches: Array<NonNullable<ChannelSeedRecord["scannerValidatedContact"]>> = [];
   for (const email of emails) {
