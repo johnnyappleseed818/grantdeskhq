@@ -6,7 +6,10 @@ import type { ChannelSeedRecord } from "../src/lib/gtmChannelSeeds.ts";
 
 type Outcome = { canonicalRecordId: string; segment: ChannelSeedRecord["segment"]; disposition: "QUALIFIED" | "DEFERRED" | "REJECTED"; reason: string; providerHttpStatus?: number | null; providerRequestId?: string | null };
 export type ScannerSourceValidationOptions = { onlyCanonicalRecordIds?: readonly string[]; allowPaidFallback?: boolean };
-const officialContactPath = /\/(?:staff|team|leadership|people|about|contact|finance|grants|who-we-are|our-team)(?:\/|$)/i;
+// Accept conventional compound staff/contact routes (for example
+// `/about/staff-and-board-of-directors`) without matching unrelated words
+// such as `/staffing`. The same bounded, same-host page rules still apply.
+const officialContactPath = /\/(?:staff|team|leadership|people|about|contact|finance|grants|who-we-are|our-team)(?:[-_/]|$)/i;
 
 /** Scanner and structured-award rows are organization research only. Direct,
  * independently fetched public evidence is the normal qualification route.

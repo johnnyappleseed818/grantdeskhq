@@ -122,6 +122,27 @@ describe("public-only scanner validation", () => {
     }));
   });
 
+  it("follows a compound staff-and-board path for a published role-fit address without fallback extraction", async () => {
+    const target = { ...seed("channel_seed_fafafafafafafafafafafafa", "https://example.org/award"), organization: "Example Grant Nonprofit", segment: "DIRECT" as const, organizationDomain: "example.org" };
+    persistence.listGtmChannelSeeds.mockResolvedValue([target]);
+    vi.stubGlobal("fetch", vi.fn(async (input: string | URL) => {
+      const url = String(input);
+      const root = '<meta property="og:site_name" content="Example Grant Nonprofit"><script type="application/ld+json">{"name":"Example Grant Nonprofit","@type":"Organization"}</script><p>Grant reporting and budget compliance.</p><a href="/about/staff-and-board-of-directors/">Staff and board</a><a href="/staffing">Careers</a>';
+      const staff = '<meta property="og:site_name" content="Example Grant Nonprofit"><p>Jordan Example Manager of Grants and Municipal Relations <a href="mailto:jordan@example.org">Email Jordan</a></p>';
+      return new Response(url.includes("staff-and-board-of-directors") ? staff : root, { status: 200, headers: { "content-length": "360" } });
+    }));
+
+    const result = await validateScannerSourceSeedsWithScrapeGraph({}, { onlyCanonicalRecordIds: [target.id], allowPaidFallback: false });
+
+    expect(result).toMatchObject({ selected: 1, validated: 1, deferred: 0 });
+    expect(provider.readBalance).not.toHaveBeenCalled();
+    expect(provider.extract).not.toHaveBeenCalled();
+    expect(persistence.saveGtmChannelSeed).toHaveBeenCalledWith(expect.objectContaining({
+      id: target.id,
+      scannerValidatedContact: expect.objectContaining({ title: "Manager of Grants and Municipal Relations", email: "jordan@example.org", sourceUrl: "https://example.org/about/staff-and-board-of-directors" })
+    }));
+  });
+
   it("refreshes one requested qualified record that has no stored public contact without fallback extraction", async () => {
     const target = { ...seed("channel_seed_abababababababababababab", "https://example.org/award"), organization: "Example Grant Nonprofit", segment: "DIRECT" as const, lifecycle: "EVIDENCE_QUALIFIED" as const, organizationDomain: "example.org", validationDisposition: "QUALIFIED" as const, validationAttemptCount: 1, qualificationProvider: "independent_public_source" };
     persistence.listGtmChannelSeeds.mockResolvedValue([target]);
