@@ -15,7 +15,9 @@ export type OfficialPublishedVerificationOptions = {
 // This is deliberately used only by the opt-in, single-record recovery route;
 // the normal scheduled batch preserves its existing behavior.
 export const INSTANTLY_EMAIL_VERIFICATION_CREDIT_COST = 0.25;
-const officialContactPath = /\/(?:staff|team|leadership|people|about|contact|finance|grants|who-we-are|our-team)(?:\/|$)/i;
+// Keep discovery aligned with the public validator: compound staff/contact
+// routes are valid, while unrelated words such as `/staffing` are not.
+const officialContactPath = /\/(?:staff|team|leadership|people|about|contact|finance|grants|who-we-are|our-team)(?:[-_/]|$)/i;
 
 /** A contact captured from an audited first-party page is deliberately routed
  * to the existing verifier before any paid discovery path is considered. */

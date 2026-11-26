@@ -45,6 +45,11 @@ describe("ScrapeGraphAI scanner acquisition safeguards", () => {
     expect(pages).toEqual(["https://example.org/leadership", "https://example.org/team"]);
   });
 
+  it("includes compound staff paths but not unrelated staffing paths", () => {
+    const pages = selectOfficialContactPages(new URL("https://example.org/"), '<a href="/about/staff-and-board-of-directors/">Staff and board</a><a href="/staffing">Careers</a>', 3);
+    expect(pages).toEqual(["https://example.org/about/staff-and-board-of-directors"]);
+  });
+
   it("accepts an explicit Direct executive address only when its official-domain binding is intact", () => {
     const seed = { segment: "DIRECT", lifecycle: "EVIDENCE_QUALIFIED", organizationDomain: "example.org", scannerValidatedContact: { firstName: "Avery", lastName: "Example", fullName: "Avery Example", title: "Executive Director", email: "director@example.org", sourceUrl: "https://example.org/staff", observedAt: "2026-11-26T00:00:00.000Z" } } as unknown as ChannelSeedRecord;
     expect(hasOfficialPublishedContactForVerification(seed, "DIRECT")).toBe(true);
