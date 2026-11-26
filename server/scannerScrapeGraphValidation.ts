@@ -28,7 +28,14 @@ export async function validateScannerSourceSeedsWithScrapeGraph(env: NodeJS.Proc
   const cohorts = await listGtmScannerRecoveryCohorts();
   const requestedIds = new Set((options.onlyCanonicalRecordIds || []).map((id) => String(id || "").trim()).filter(Boolean));
   const prioritized = prioritizeScannerValidationCandidates(allSeeds, cohorts, now, env);
-  const candidates = (requestedIds.size ? prioritized.filter((seed) => requestedIds.has(seed.id)) : prioritized).slice(0, configuredLimit(env));
+  // A parser improvement can reveal a published address for a record that
+  // was already identity-qualified. Let the bounded scheduler-only recovery
+  // re-read that one first-party page when no contact was stored; it still
+  // cannot call the paid fallback, verify, enroll, or send.
+  const requested = requestedIds.size
+    ? allSeeds.filter((seed) => requestedIds.has(seed.id) && (prioritized.includes(seed) || needsScopedPublicContactRefresh(seed)))
+    : prioritized;
+  const candidates = requested.slice(0, configuredLimit(env));
   const configuration = scrapeGraphRuntimeConfiguration(env);
   const result = {
     selected: candidates.length, independentOfficialEvidenceCandidates: candidates.filter((seed) => independentOfficialSourceCandidates(seed).length > 0).length, validated: 0, deferred: 0, rejected: 0, remediated: 0,
@@ -415,6 +422,9 @@ async function record(seed: ChannelSeedRecord, disposition: "DEFERRED" | "REJECT
 }
 function outcome(seed: ChannelSeedRecord, disposition: Outcome["disposition"], reason: string, providerHttpStatus: number | null = null, providerRequestId: string | null = null): Outcome { return { canonicalRecordId: seed.id, segment: seed.segment, disposition, reason, providerHttpStatus, providerRequestId }; }
 export function scannerValidationDueForScrapeGraph(seed: ChannelSeedRecord, now: string, env: NodeJS.ProcessEnv = process.env) { if (seed.lifecycle === "DISCOVERED") return true; if (seed.lifecycle !== "ROLE_UNRESOLVED") return false; const attempts = seed.validationAttemptCount || 0; if (attempts >= configuredMaxAttempts(env)) return false; if (seed.validationDisposition && seed.validationDisposition !== "DEFERRED") return false; const next = Date.parse(seed.validationNextAttemptAt || ""); return !Number.isFinite(next) || next <= Date.parse(now); }
+function needsScopedPublicContactRefresh(seed: ChannelSeedRecord) {
+  return seed.lifecycle === "EVIDENCE_QUALIFIED" && !String(seed.scannerValidatedContact?.email || "").trim();
+}
 /** Retries consume credits too; a later attempt can never reset the durable per-record accounting. */
 export function nextScrapeGraphReservedCredits(existing: number, extractCreditCost: number) { return Math.max(0, Number.isFinite(existing) ? existing : 0) + Math.max(0, Number.isFinite(extractCreditCost) ? extractCreditCost : 0); }
 function configuredLimit(env: NodeJS.ProcessEnv) { const value = Number(env.GTM_SCRAPEGRAPH_MAX_PER_RUN || env.GTM_SCANNER_VALIDATION_MAX_PER_RUN || 10); return Number.isInteger(value) && value > 0 ? Math.min(value, 10) : 10; }
