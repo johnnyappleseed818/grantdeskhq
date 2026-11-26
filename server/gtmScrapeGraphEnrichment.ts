@@ -7,6 +7,14 @@ import { extractPublicOrganizationEvidence, readScrapeGraphCreditBalance, scrape
 import type { ChannelSeedRecord } from "../src/lib/gtmChannelSeeds.ts";
 
 export type ScannerScrapeGraphEnrichmentResult = { segment: "DIRECT" | "PARTNER"; selected: number; previewCount: null; submitted: number; resourceId: null; providerStatus: string; blocked: string | null; pendingVerification: number; noPublishedContact: number; };
+export type OfficialPublishedVerificationOptions = {
+  /** A bounded recovery may consume no more than this documented amount. */
+  creditCap?: number;
+};
+// Instantly documents standalone email verification as 0.25 credits per lead.
+// This is deliberately used only by the opt-in, single-record recovery route;
+// the normal scheduled batch preserves its existing behavior.
+export const INSTANTLY_EMAIL_VERIFICATION_CREDIT_COST = 0.25;
 const officialContactPath = /\/(?:staff|team|leadership|people|about|contact|finance|grants|who-we-are|our-team)(?:\/|$)/i;
 
 /** A contact captured from an audited first-party page is deliberately routed
@@ -23,12 +31,21 @@ export function hasOfficialPublishedContactForVerification(seed: ChannelSeedReco
 /** This path never loads ScrapeGraph configuration, probes its balance, or
  * extracts a contact. It only submits an already-published work address to
  * Instantly's existing verification gate. */
-export async function verifyOfficialPublishedScannerContacts(segment: "DIRECT" | "PARTNER", seeds: ChannelSeedRecord[], env: NodeJS.ProcessEnv = process.env): Promise<ScannerScrapeGraphEnrichmentResult> {
+export async function verifyOfficialPublishedScannerContacts(segment: "DIRECT" | "PARTNER", seeds: ChannelSeedRecord[], env: NodeJS.ProcessEnv = process.env, options: OfficialPublishedVerificationOptions = {}): Promise<ScannerScrapeGraphEnrichmentResult> {
   const config = instantlyConfig(env);
   const result: ScannerScrapeGraphEnrichmentResult = { segment, selected: seeds.length, previewCount: null, submitted: 0, resourceId: null, providerStatus: "INSTANTLY_EMAIL_VERIFICATION", blocked: null, pendingVerification: 0, noPublishedContact: 0 };
   if (!config.integrationEnabled || !config.apiKeyConfigured) return { ...result, blocked: "INSTANTLY_NOT_CONFIGURED" };
+  const scoped = options.creditCap === undefined ? seeds : seeds.slice(0, verifierCreditCapCount(options.creditCap));
+  if (options.creditCap !== undefined && !scoped.length) return { ...result, selected: 0, blocked: "INSTANTLY_EMAIL_VERIFICATION_CREDIT_CAP" };
   const client = new InstantlyClient(config, env.INSTANTLY_API_KEY || "");
-  for (const seed of seeds) {
+  if (options.creditCap !== undefined) {
+    let available: number | null;
+    try { available = instantlyAvailableCredits(await client.getWorkspaceBillingPlanDetails()); }
+    catch { return { ...result, selected: scoped.length, blocked: "INSTANTLY_EMAIL_VERIFICATION_BALANCE_UNAVAILABLE" }; }
+    if (available === null) return { ...result, selected: scoped.length, blocked: "INSTANTLY_EMAIL_VERIFICATION_BALANCE_UNAVAILABLE" };
+    if (available < INSTANTLY_EMAIL_VERIFICATION_CREDIT_COST) return { ...result, selected: scoped.length, blocked: "INSTANTLY_EMAIL_VERIFICATION_CREDITS_UNAVAILABLE" };
+  }
+  for (const seed of scoped) {
     const now = new Date().toISOString();
     const contact = seed.scannerValidatedContact;
     if (!contact?.email || !hasOfficialPublishedContactForVerification(seed, segment)) { result.noPublishedContact++; continue; }
@@ -58,6 +75,31 @@ export async function verifyOfficialPublishedScannerContacts(segment: "DIRECT" |
     }
   }
   return result;
+}
+
+export function verifierCreditCapCount(creditCap: number) {
+  if (!Number.isFinite(creditCap) || creditCap < INSTANTLY_EMAIL_VERIFICATION_CREDIT_COST) return 0;
+  return Math.min(1, Math.floor((creditCap + Number.EPSILON) / INSTANTLY_EMAIL_VERIFICATION_CREDIT_COST));
+}
+
+/** The provider nests `available_credits` beneath plan/subscription objects.
+ * Keep this read-only parsing local to verification so a constrained address
+ * check cannot inherit SuperSearch product assumptions. */
+export function instantlyAvailableCredits(plan: unknown): number | null {
+  const candidates: number[] = [];
+  const visit = (value: unknown, depth = 0): void => {
+    if (depth > 5 || !value) return;
+    if (Array.isArray(value)) { value.forEach((item) => visit(item, depth + 1)); return; }
+    if (typeof value !== "object") return;
+    const record = value as Record<string, unknown>;
+    if (record.available_credits !== undefined) {
+      const amount = Number(record.available_credits);
+      if (Number.isFinite(amount) && amount >= 0) candidates.push(amount);
+    }
+    Object.values(record).forEach((item) => visit(item, depth + 1));
+  };
+  visit(plan);
+  return candidates.length ? candidates[0]! : null;
 }
 
 /** Scanner identities are read only from the organization-controlled public

@@ -366,7 +366,7 @@ function explicitlyPublishedRoleFitContact(document: string, seed: ChannelSeedRe
     const titleMatch = /\b(?:chief financial officer|finance director|controller|director of grants|grants manager|manager of grants(?:\s+(?:and|&)\s+municipal relations)?|director of institutional giving|executive director|chief operating officer|founder|ceo|managing partner|nonprofit practice lead|partner|principal)\b/i.exec(window);
     if (!titleMatch || !roleFits(seed.segment, titleMatch[0])) continue;
     const beforeTitle = window.slice(0, titleMatch.index || 0);
-    const nameMatches = [...beforeTitle.matchAll(/\b([A-Z][a-z]+(?:[ '\-][A-Z][a-z]+){1,3})\b/g)].map((match) => match[1]!);
+    const nameMatches = [...beforeTitle.matchAll(/\b([A-Z][a-z]+(?:[ '-][A-Z][a-z]+){1,3})\b/g)].map((match) => match[1]!);
     const fullName = nameMatches.reverse().find((name) => !/^(email|contact|executive|director|chief|finance|grants|program|staff)$/i.test(name.split(" ")[0] || ""));
     if (!fullName) continue;
     const nameParts = fullName.trim().split(/\s+/);

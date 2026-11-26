@@ -488,9 +488,15 @@ async function handleGtmChannelSeedImport(request: IncomingMessage, response: Se
 async function handleGtmChannelSeedEnrich(request: IncomingMessage, response: ServerResponse) {
   if (request.method !== "POST") return json(response, 405, { error: "Method not allowed." });
   await requireGtmScheduler(request);
-  const input = await readJson(request) as { segment?: unknown };
+  const input = await readJson(request) as { segment?: unknown; canonicalRecordId?: unknown; verificationCreditCap?: unknown };
   if (input.segment !== "DIRECT" && input.segment !== "PARTNER") return json(response, 400, { error: "segment must be DIRECT or PARTNER." });
-  const result = await enrichChannelSeedsWithInstantly(input.segment);
+  const scopedRecordId = typeof input.canonicalRecordId === "string" ? input.canonicalRecordId : null;
+  const scopedCreditCap = Number(input.verificationCreditCap);
+  const scoped = input.canonicalRecordId !== undefined || input.verificationCreditCap !== undefined;
+  if (scoped && (!scopedRecordId || !/^channel_seed_[a-f0-9]{24}$/.test(scopedRecordId) || input.segment !== "DIRECT" || scopedCreditCap !== 0.25)) {
+    return json(response, 400, { error: "Scoped verification requires one DIRECT canonicalRecordId and an exact 0.25 credit cap." });
+  }
+  const result = await enrichChannelSeedsWithInstantly(input.segment, process.env, scoped ? { onlyCanonicalRecordId: scopedRecordId!, verificationCreditCap: scopedCreditCap } : undefined);
   const provider = result.providerStatus === "HUNTER_COMPLETED" ? "hunter" : result.providerStatus === "SCRAPEGRAPH_INSTANTLY_VERIFICATION" ? "scrapegraphai+instantly_email_verification" : result.providerStatus === "INSTANTLY_EMAIL_VERIFICATION" ? "official_public_source+instantly_email_verification" : "instantly_supersearch";
   console.info(JSON.stringify({ event: "GTM_CHANNEL_SEED_ENRICHMENT", provider, segment: result.segment, selected: result.selected, previewCount: result.previewCount, verifiedContacts: provider === "hunter" || provider.startsWith("scrapegraphai") ? result.submitted : null, pendingVerification: "pendingVerification" in result ? result.pendingVerification : null, noPublishedContact: "noPublishedContact" in result ? result.noPublishedContact : null, submitted: result.submitted, resourceIdPresent: Boolean(result.resourceId), blocked: result.blocked, timestamp: new Date().toISOString() }));
   return json(response, 200, result);
