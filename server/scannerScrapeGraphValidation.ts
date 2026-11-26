@@ -423,7 +423,16 @@ async function record(seed: ChannelSeedRecord, disposition: "DEFERRED" | "REJECT
 function outcome(seed: ChannelSeedRecord, disposition: Outcome["disposition"], reason: string, providerHttpStatus: number | null = null, providerRequestId: string | null = null): Outcome { return { canonicalRecordId: seed.id, segment: seed.segment, disposition, reason, providerHttpStatus, providerRequestId }; }
 export function scannerValidationDueForScrapeGraph(seed: ChannelSeedRecord, now: string, env: NodeJS.ProcessEnv = process.env) { if (seed.lifecycle === "DISCOVERED") return true; if (seed.lifecycle !== "ROLE_UNRESOLVED") return false; const attempts = seed.validationAttemptCount || 0; if (attempts >= configuredMaxAttempts(env)) return false; if (seed.validationDisposition && seed.validationDisposition !== "DEFERRED") return false; const next = Date.parse(seed.validationNextAttemptAt || ""); return !Number.isFinite(next) || next <= Date.parse(now); }
 function needsScopedPublicContactRefresh(seed: ChannelSeedRecord) {
-  return seed.lifecycle === "EVIDENCE_QUALIFIED" && !String(seed.scannerValidatedContact?.email || "").trim();
+  if (String(seed.scannerValidatedContact?.email || "").trim()) return false;
+  if (seed.lifecycle === "EVIDENCE_QUALIFIED") return true;
+  // The regular discovery worker can record an independently-qualified
+  // organization as ENRICHMENT_BLOCKED when paid discovery is unavailable.
+  // That must not prevent a one-record, no-fallback refresh from discovering
+  // a newly parseable address on its already-accepted first-party page.
+  return seed.lifecycle === "ENRICHMENT_BLOCKED"
+    && seed.validationDisposition === "QUALIFIED"
+    && seed.qualificationProvider === "independent_public_source"
+    && Boolean(seed.organizationDomain && seed.officialOrganizationEvidenceUrl);
 }
 /** Retries consume credits too; a later attempt can never reset the durable per-record accounting. */
 export function nextScrapeGraphReservedCredits(existing: number, extractCreditCost: number) { return Math.max(0, Number.isFinite(existing) ? existing : 0) + Math.max(0, Number.isFinite(extractCreditCost) ? extractCreditCost : 0); }
