@@ -236,4 +236,27 @@ describe("public-only scanner validation", () => {
     expect(provider.extract).not.toHaveBeenCalled();
     expect(persistence.saveGtmChannelSeed).toHaveBeenCalledWith(expect.objectContaining({ id: target.id, lifecycle: "ROLE_UNRESOLVED", rejectionReason: "OFFICIAL_DOMAIN_NOT_INDEPENDENTLY_VERIFIED_PUBLIC_ONLY" }));
   });
+
+  it("honors the runtime public-only guard for the normal scheduled validator", async () => {
+    const target = seed("channel_seed_efefefefefefefefefefefef", "https://funder.example/award");
+    persistence.listGtmChannelSeeds.mockResolvedValue([target]);
+    vi.stubGlobal("fetch", vi.fn(async (input: string | URL) => {
+      const url = String(input);
+      const body = url.includes("funder.example")
+        ? "Oregon Wildlife Foundation received a grant for reporting compliance."
+        : "Unrelated organization site.";
+      return new Response(body, { status: 200, headers: { "content-length": "90" } });
+    }));
+
+    const result = await validateScannerSourceSeedsWithScrapeGraph({ GTM_SCANNER_PUBLIC_SOURCE_ONLY: "true" });
+
+    expect(result).toMatchObject({ selected: 1, validated: 0, deferred: 1, scrapeGraph: { paidFallbackAllowed: false } });
+    expect(provider.readBalance).not.toHaveBeenCalled();
+    expect(provider.extract).not.toHaveBeenCalled();
+    expect(persistence.saveGtmChannelSeed).toHaveBeenCalledWith(expect.objectContaining({
+      id: target.id,
+      lifecycle: "ROLE_UNRESOLVED",
+      rejectionReason: "OFFICIAL_DOMAIN_NOT_INDEPENDENTLY_VERIFIED_PUBLIC_ONLY"
+    }));
+  });
 });

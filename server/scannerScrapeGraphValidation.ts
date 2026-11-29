@@ -6,6 +6,16 @@ import type { ChannelSeedRecord } from "../src/lib/gtmChannelSeeds.ts";
 
 type Outcome = { canonicalRecordId: string; segment: ChannelSeedRecord["segment"]; disposition: "QUALIFIED" | "DEFERRED" | "REJECTED"; reason: string; providerHttpStatus?: number | null; providerRequestId?: string | null };
 export type ScannerSourceValidationOptions = { onlyCanonicalRecordIds?: readonly string[]; allowPaidFallback?: boolean };
+
+/**
+ * A deployment can keep the durable validator running for first-party source
+ * evidence while explicitly preventing every paid fallback call. An explicit
+ * caller choice still wins so scoped recovery remains deterministic.
+ */
+export function scannerPaidFallbackAllowed(env: NodeJS.ProcessEnv = process.env, options: ScannerSourceValidationOptions = {}) {
+  if (options.allowPaidFallback !== undefined) return options.allowPaidFallback;
+  return env.GTM_SCANNER_PUBLIC_SOURCE_ONLY !== "true";
+}
 // Accept conventional compound staff/contact routes (for example
 // `/about/staff-and-board-of-directors`) without matching unrelated words
 // such as `/staffing`. The same bounded, same-host page rules still apply.
@@ -39,11 +49,12 @@ export async function validateScannerSourceSeedsWithScrapeGraph(env: NodeJS.Proc
     ? allSeeds.filter((seed) => requestedIds.has(seed.id) && (prioritized.includes(seed) || needsScopedPublicContactRefresh(seed)))
     : prioritized;
   const candidates = requested.slice(0, configuredLimit(env));
+  const allowPaidFallback = scannerPaidFallbackAllowed(env, options);
   const configuration = scrapeGraphRuntimeConfiguration(env);
   const result = {
     selected: candidates.length, independentOfficialEvidenceCandidates: candidates.filter((seed) => independentOfficialSourceCandidates(seed).length > 0).length, validated: 0, deferred: 0, rejected: 0, remediated: 0,
     provider: "public_source+official_domain; scrapegraphai_fallback", blocked: null as string | null,
-    scrapeGraph: { configured: Boolean(configuration.enabled && configuration.apiKey), paidFallbackAllowed: options.allowPaidFallback !== false, remainingCredits: null as number | null, creditsReserved: allSeeds.reduce((sum, seed) => sum + (seed.scrapeGraphEvidence?.creditsReserved || 0), 0), httpStatus: null as number | null, providerRequestId: null as string | null },
+    scrapeGraph: { configured: Boolean(configuration.enabled && configuration.apiKey), paidFallbackAllowed: allowPaidFallback, remainingCredits: null as number | null, creditsReserved: allSeeds.reduce((sum, seed) => sum + (seed.scrapeGraphEvidence?.creditsReserved || 0), 0), httpStatus: null as number | null, providerRequestId: null as string | null },
     outcomes: [] as Outcome[]
   };
   let fallbackBlock: string | null = null;
@@ -82,7 +93,7 @@ export async function validateScannerSourceSeedsWithScrapeGraph(env: NodeJS.Proc
       result.outcomes.push(outcome(seed, "QUALIFIED", "EVIDENCE_QUALIFIED_INDEPENDENT_PUBLIC_EVIDENCE"));
       continue;
     }
-    if (options.allowPaidFallback === false) {
+    if (!allowPaidFallback) {
       await record(seed, "DEFERRED", "OFFICIAL_DOMAIN_NOT_INDEPENDENTLY_VERIFIED_PUBLIC_ONLY", "The bounded public-only validation pass found no independently verified official domain. No fallback provider request, reservation, contact, or email was created.", now, env, null, null, "public_source");
       result.deferred++; result.outcomes.push(outcome(seed, "DEFERRED", "OFFICIAL_DOMAIN_NOT_INDEPENDENTLY_VERIFIED_PUBLIC_ONLY")); continue;
     }
