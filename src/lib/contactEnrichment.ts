@@ -352,7 +352,7 @@ function normalizeProviderResult(result: ProviderLookupResult, domain: string): 
   };
 }
 
-function isPlausibleBusinessEmail(email: string | undefined) {
+export function isPlausibleBusinessEmail(email: string | undefined) {
   const value = String(email || "").trim().toLowerCase();
   const domain = value.split("@")[1] || "";
   return /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(value) && !new Set([
