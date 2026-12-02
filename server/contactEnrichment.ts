@@ -2,6 +2,8 @@ import {
   accumulateEnrichmentUsage,
   buildContactEnrichmentRecord,
   isVerifiedBusinessEmail,
+  isPlausibleBusinessEmail,
+  normalizeBusinessDomain,
   contactEnrichmentKey,
   runProviderWaterfall,
   shouldRefreshContactEnrichment,
@@ -94,8 +96,9 @@ export async function enrichGtmContactWithHunter(target: EnrichmentTarget, envir
 export async function recordPublishedGtmContact(target: EnrichmentTarget, email: string, sourceUrl: string, prior?: ContactEnrichmentRecord): Promise<ContactEnrichmentRecord> {
   const now = new Date().toISOString();
   const normalizedEmail = email.trim().toLowerCase();
-  const emailDomain = normalizedEmail.split("@")[1] || "";
-  if (!isVerifiedBusinessEmail(normalizedEmail, emailDomain) || !/^https:\/\//.test(sourceUrl)) throw new Error("A published business email and authoritative source are required.");
+  if (!isPlausibleBusinessEmail(normalizedEmail) || !publishedSourceMatchesOrganization(sourceUrl, target.organizationDomain)) {
+    throw new Error("A published business email on the verified organization domain is required.");
+  }
   const suppression = await readGtmContactSuppression(normalizedEmail);
   const attempt = {
     provider: "public" as const,
@@ -116,6 +119,19 @@ export async function recordPublishedGtmContact(target: EnrichmentTarget, email:
   const record: ContactEnrichmentRecord = { ...base, provider: "public", result: base.readiness, ...(base.readyForHumanApproval ? {} : { failureReason: base.verification.readyBlocker || base.blockers.join(" ") }), candidateFingerprint: candidateFingerprint(target), lastEnrichmentAttempt: now, verification: { ...base.verification, lastEnrichmentAttempt: now } };
   await saveGtmContactEnrichment(record);
   return record;
+}
+
+/** A publicly published address is accepted only when the same HTTPS host is
+ * the organization domain. This keeps the no-cost, first-party path separate
+ * from a directory, funder page, or inferred address while still permitting a
+ * documented parent or operating mail domain. */
+export function publishedSourceMatchesOrganization(sourceUrl: string, organizationDomain: string) {
+  try {
+    const source = new URL(sourceUrl);
+    return source.protocol === "https:" && normalizeBusinessDomain(source.hostname) === normalizeBusinessDomain(organizationDomain);
+  } catch {
+    return false;
+  }
 }
 
 /** Stores an email only after Instantly's dedicated verifier returns verified
