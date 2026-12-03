@@ -12,6 +12,7 @@ vi.mock("../../server/persistence.ts", () => persistence);
 vi.mock("../../server/gtmScrapeGraphEnrichment.ts", () => ({
   scannerScrapeGraphPageLimit: () => 3,
   hasOfficialPublishedContactForVerification: (seed: ChannelSeedRecord) => Boolean(seed.scannerValidatedContact?.email),
+  reconcileUnverifiedOfficialPublishedContacts: async (seeds: ChannelSeedRecord[]) => seeds,
   verifyOfficialPublishedScannerContacts: verifier.verify,
 }));
 
