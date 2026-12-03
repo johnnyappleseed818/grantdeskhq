@@ -1,7 +1,7 @@
 import { InstantlyApiError, InstantlyClient, instantlyConfig, redactedInstantlyDiagnostic } from "./instantly.ts";
 import { listGtmChannelSeeds, listGtmScannerRecoveryCohorts, reserveGtmChannelSeedEnrichmentSubmission, saveGtmChannelSeed, type GtmScannerRecoveryCohort } from "./persistence.ts";
 import { recordInstantlyVerifiedGtmContact } from "./contactEnrichment.ts";
-import { hasOfficialPublishedContactForVerification, scannerScrapeGraphPageLimit, verifyOfficialPublishedScannerContacts } from "./gtmScrapeGraphEnrichment.ts";
+import { hasOfficialPublishedContactForVerification, reconcileUnverifiedOfficialPublishedContacts, scannerScrapeGraphPageLimit, verifyOfficialPublishedScannerContacts } from "./gtmScrapeGraphEnrichment.ts";
 import type { ChannelSeedRecord } from "../src/lib/gtmChannelSeeds.ts";
 
 export type ChannelSeedEnrichmentSegment = "DIRECT" | "PARTNER";
@@ -46,7 +46,9 @@ export function summarizeChannelSeedLifecycle(seeds: ReadonlyArray<Pick<ChannelS
  * neither provider can touch campaigns here. */
 export async function enrichChannelSeedsWithInstantly(segment: ChannelSeedEnrichmentSegment, env: NodeJS.ProcessEnv = process.env, options: ChannelSeedEnrichmentOptions = {}): Promise<ChannelSeedEnrichmentResult> {
   const config = instantlyConfig(env);
-  const allSeeds = await normalizePersistedProviderNoResultSeeds(await listGtmChannelSeeds());
+  const allSeeds = await normalizePersistedProviderNoResultSeeds(
+    await reconcileUnverifiedOfficialPublishedContacts(await listGtmChannelSeeds())
+  );
   const cohorts = await listGtmScannerRecoveryCohorts();
   const recoveryVersion = superSearchAccessRecoveryVersion(env);
   const publishedCandidates = options.onlyCanonicalRecordId
@@ -245,8 +247,12 @@ export function superSearchAvailableCredits(plan: unknown): number | null {
   const value = Number(selected?.available_credits);
   return Number.isFinite(value) && value >= 0 ? value : null;
 }
-export function superSearchEligibleSeed(seed: { organizationDomain?: string | null; source?: string; lifecycle: string; rejectionReason?: string | null; enrichmentTerminalAt?: string | null; enrichmentAttemptCount?: number | null; enrichmentAccessRecoveryVersion?: string | null }, recoveryVersion = "v1") {
+export function superSearchEligibleSeed(seed: { organizationDomain?: string | null; source?: string; lifecycle: string; rejectionReason?: string | null; enrichmentTerminalAt?: string | null; enrichmentAttemptCount?: number | null; enrichmentAccessRecoveryVersion?: string | null; scrapeGraphVerificationStatus?: string | null }, recoveryVersion = "v1") {
   if (!seed.organizationDomain) return false;
+  // An official-page address is useful contact discovery, but never a reason
+  // to spend on a second discovery operation while mailbox verification is
+  // still required.  Other qualified records remain independently selectable.
+  if (seed.scrapeGraphVerificationStatus === "VERIFICATION_REQUIRED") return false;
   if (seed.lifecycle === "ENRICHMENT_BLOCKED" && String(seed.rejectionReason || "").startsWith("INSTANTLY_SUPERSEARCH_")) return seed.enrichmentAccessRecoveryVersion !== recoveryVersion;
   return seed.lifecycle === "EVIDENCE_QUALIFIED"
     || seed.lifecycle === "ENRICHMENT_PENDING"

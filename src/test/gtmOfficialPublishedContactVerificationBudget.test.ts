@@ -18,7 +18,7 @@ vi.mock("../../server/scrapeGraphEvidence.ts", () => ({
   scrapeGraphRuntimeConfiguration: vi.fn()
 }));
 
-import { verifyOfficialPublishedScannerContacts } from "../../server/gtmScrapeGraphEnrichment.ts";
+import { reconcileUnverifiedOfficialPublishedContacts, verifyOfficialPublishedScannerContacts } from "../../server/gtmScrapeGraphEnrichment.ts";
 
 const seed: ChannelSeedRecord = {
   id: "channel_seed_1234567890abcdef12345678",
@@ -49,21 +49,22 @@ const seed: ChannelSeedRecord = {
   }
 };
 
-describe("official published no-cost verification", () => {
+describe("official published contact discovery", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     persistence.saveGtmChannelSeed.mockImplementation(async (value: unknown) => value);
     contacts.recordPublishedGtmContact.mockResolvedValue({
-      readyForHumanApproval: true,
-      verification: { readyBlocker: null }
+      readyForHumanApproval: false,
+      verification: { readyBlocker: "Mailbox verification is required.", suppressionStatus: "CLEAR", priorContactStatus: "NONE" }
     });
   });
 
-  it("uses the source-verified public-contact gate without a provider call", async () => {
+  it("stores public-contact evidence without treating it as mailbox verification", async () => {
     await expect(verifyOfficialPublishedScannerContacts("DIRECT", [seed], {})).resolves.toMatchObject({
       selected: 1,
-      submitted: 1,
-      providerStatus: "OFFICIAL_PUBLISHED_EMAIL",
+      submitted: 0,
+      pendingVerification: 1,
+      providerStatus: "OFFICIAL_PUBLISHED_CONTACT",
       blocked: null
     });
     expect(contacts.recordPublishedGtmContact).toHaveBeenCalledWith(expect.objectContaining({
@@ -74,16 +75,17 @@ describe("official published no-cost verification", () => {
     expect(api.verify).not.toHaveBeenCalled();
     expect(persistence.saveGtmChannelSeed).toHaveBeenCalledWith(expect.objectContaining({
       id: seed.id,
-      lifecycle: "VERIFIED",
+      lifecycle: "EVIDENCE_QUALIFIED",
       enrichmentProvider: "official_public_source",
-      enrichmentProviderStatus: "COMPLETED"
+      enrichmentProviderStatus: "COMPLETED",
+      scrapeGraphVerificationStatus: "VERIFICATION_REQUIRED"
     }));
   });
 
   it("retains a canonical suppression or prior-contact rejection without a provider retry", async () => {
     contacts.recordPublishedGtmContact.mockResolvedValue({
       readyForHumanApproval: false,
-      verification: { readyBlocker: "Suppressed by contact-history or unsubscribe policy." }
+      verification: { readyBlocker: "Suppressed by contact-history or unsubscribe policy.", suppressionStatus: "BLOCKED", priorContactStatus: "NONE" }
     });
     await expect(verifyOfficialPublishedScannerContacts("DIRECT", [seed], {})).resolves.toMatchObject({ submitted: 0 });
     expect(api.verify).not.toHaveBeenCalled();
@@ -95,7 +97,21 @@ describe("official published no-cost verification", () => {
   });
 
   it("keeps the historical scoped input bounded without treating it as a paid verification request", async () => {
-    await expect(verifyOfficialPublishedScannerContacts("DIRECT", [seed, { ...seed, id: "channel_seed_abcdefabcdefabcdefabcdef" }], {}, { creditCap: 0.25 })).resolves.toMatchObject({ selected: 1, submitted: 1 });
+    await expect(verifyOfficialPublishedScannerContacts("DIRECT", [seed, { ...seed, id: "channel_seed_abcdefabcdefabcdefabcdef" }], {}, { creditCap: 0.25 })).resolves.toMatchObject({ selected: 1, submitted: 0, pendingVerification: 1 });
+    expect(contacts.recordPublishedGtmContact).toHaveBeenCalledTimes(1);
+    expect(api.verify).not.toHaveBeenCalled();
+  });
+
+  it("reclassifies only the earlier public-contact false-verified state without resubmitting work", async () => {
+    const legacy = {
+      ...seed,
+      lifecycle: "VERIFIED" as const,
+      enrichmentProvider: "official_public_source",
+      scrapeGraphVerificationStatus: "OFFICIAL_PUBLISHED_ACCEPTED"
+    };
+    await expect(reconcileUnverifiedOfficialPublishedContacts([legacy])).resolves.toMatchObject([
+      expect.objectContaining({ id: seed.id, lifecycle: "EVIDENCE_QUALIFIED", scrapeGraphVerificationStatus: "VERIFICATION_REQUIRED" })
+    ]);
     expect(contacts.recordPublishedGtmContact).toHaveBeenCalledTimes(1);
     expect(api.verify).not.toHaveBeenCalled();
   });
