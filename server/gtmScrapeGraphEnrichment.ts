@@ -19,8 +19,9 @@ export const INSTANTLY_EMAIL_VERIFICATION_CREDIT_COST = 0.25;
 // routes are valid, while unrelated words such as `/staffing` are not.
 const officialContactPath = /\/(?:staff|team|leadership|people|about|contact|finance|grants|who-we-are|our-team)(?:[-_/]|$)/i;
 
-/** A contact captured from an audited first-party page is eligible for the
- * existing no-cost first-party gate before any paid discovery path is considered. */
+/** A contact captured from an audited first-party page is contact evidence,
+ * not a verified mailbox. It is held for an approved verifier and never
+ * enters READY_TO_SEND merely because an address was published. */
 export function hasOfficialPublishedContactForVerification(seed: ChannelSeedRecord, segment: "DIRECT" | "PARTNER") {
   const contact = seed.scannerValidatedContact;
   const email = String(contact?.email || "").trim().toLowerCase();
@@ -31,12 +32,13 @@ export function hasOfficialPublishedContactForVerification(seed: ChannelSeedReco
 }
 
 /** This path never loads ScrapeGraph configuration, probes its balance, calls
- * Instantly, or extracts a contact. It uses same-host first-party evidence and
- * the canonical suppression/history gates only. */
+ * Instantly, or extracts a contact. It records same-host first-party contact
+ * evidence and evaluates suppression/history, but deliberately leaves mailbox
+ * verification pending. */
 export async function verifyOfficialPublishedScannerContacts(segment: "DIRECT" | "PARTNER", seeds: ChannelSeedRecord[], _env: NodeJS.ProcessEnv = process.env, options: OfficialPublishedVerificationOptions = {}): Promise<ScannerScrapeGraphEnrichmentResult> {
   void _env;
   const scoped = options.creditCap === undefined ? seeds : seeds.slice(0, 1);
-  const result: ScannerScrapeGraphEnrichmentResult = { segment, selected: scoped.length, previewCount: null, submitted: 0, resourceId: null, providerStatus: "OFFICIAL_PUBLISHED_EMAIL", blocked: null, pendingVerification: 0, noPublishedContact: 0 };
+  const result: ScannerScrapeGraphEnrichmentResult = { segment, selected: scoped.length, previewCount: null, submitted: 0, resourceId: null, providerStatus: "OFFICIAL_PUBLISHED_CONTACT", blocked: null, pendingVerification: 0, noPublishedContact: 0 };
   if (options.creditCap !== undefined && (!Number.isFinite(options.creditCap) || options.creditCap < 0)) {
     return { ...result, selected: 0, blocked: "INVALID_VERIFICATION_SCOPE" };
   }
@@ -66,16 +68,16 @@ export async function verifyOfficialPublishedScannerContacts(segment: "DIRECT" |
         }
       }, contact.email.trim().toLowerCase(), contact.sourceUrl);
 
-      if (!record.readyForHumanApproval) {
+      if (record.verification.suppressionStatus === "BLOCKED" || record.verification.priorContactStatus === "ALREADY_CONTACTED") {
         await saveGtmChannelSeed({
           ...seed,
           lifecycle: "ENRICHMENT_FAILED",
           rejectionReason: record.verification.readyBlocker || "CANONICAL_CONTACT_GATE_REJECTED",
-          scrapeGraphVerificationStatus: "OFFICIAL_PUBLISHED_ACCEPTED",
+          scrapeGraphVerificationStatus: "VERIFICATION_REQUIRED",
           scrapeGraphVerificationLastCheckedAt: now,
           enrichmentProvider: "official_public_source",
           enrichmentProviderStatus: "FAILED",
-          enrichmentResult: "The audited first-party work address passed the no-cost source verification path, but a canonical suppression, prior-contact, organization, role, or segment gate rejected it. No enrollment occurred.",
+          enrichmentResult: "The audited first-party work address was retained as discovery evidence, but canonical suppression or prior-contact rules prohibit outreach. No enrollment occurred.",
           enrichmentLastProviderError: record.verification.readyBlocker || "CANONICAL_CONTACT_GATE_REJECTED",
           enrichmentLastCheckedAt: now,
           enrichmentUpdatedAt: now,
@@ -86,25 +88,70 @@ export async function verifyOfficialPublishedScannerContacts(segment: "DIRECT" |
 
       await saveGtmChannelSeed({
         ...seed,
-        lifecycle: "VERIFIED",
+        lifecycle: "EVIDENCE_QUALIFIED",
         rejectionReason: null,
-        scrapeGraphVerificationStatus: "OFFICIAL_PUBLISHED_ACCEPTED",
+        scrapeGraphVerificationStatus: "VERIFICATION_REQUIRED",
         scrapeGraphVerificationLastCheckedAt: now,
         enrichmentProvider: "official_public_source",
         enrichmentProviderStatus: "COMPLETED",
-        enrichmentResult: "An independently fetched official organization page published a role-fit work address and the no-cost source verification path passed. Canonical suppression, deduplication, sender capacity, and final handoff gates remain required.",
+        enrichmentResult: "An independently fetched official organization page published a role-fit work address. It is a discovery result only: approved mailbox verification, suppression, deduplication, sender capacity, and final handoff gates remain required.",
         enrichmentLastProviderError: null,
         enrichmentLastCheckedAt: now,
         enrichmentUpdatedAt: now,
         enrichmentTerminalAt: null
       });
-      result.submitted++;
+      result.pendingVerification++;
     } catch (error) {
       await defer(seed, "OFFICIAL_PUBLISHED_CONTACT_RECONCILIATION_FAILED", now, null, null, safeError(error), "official_public_source");
       result.pendingVerification++;
     }
   }
   return result;
+}
+
+/** Repairs only records written by the earlier unsafe public-contact path. */
+export async function reconcileUnverifiedOfficialPublishedContacts(seeds: ChannelSeedRecord[]): Promise<ChannelSeedRecord[]> {
+  const normalized: ChannelSeedRecord[] = [];
+  for (const seed of seeds) {
+    const contact = seed.scannerValidatedContact;
+    const legacy = seed.lifecycle === "VERIFIED" && seed.enrichmentProvider === "official_public_source"
+      && seed.scrapeGraphVerificationStatus === "OFFICIAL_PUBLISHED_ACCEPTED" && Boolean(contact?.email && contact.sourceUrl && seed.organizationDomain);
+    if (!legacy || !contact?.email || !seed.organizationDomain) { normalized.push(seed); continue; }
+    const now = new Date().toISOString();
+    const record = await recordPublishedGtmContact(publishedTarget(seed, contact), contact.email, contact.sourceUrl);
+    const terminal = record.verification.suppressionStatus === "BLOCKED" || record.verification.priorContactStatus === "ALREADY_CONTACTED";
+    normalized.push(await saveGtmChannelSeed({
+      ...seed,
+      lifecycle: terminal ? "ENRICHMENT_FAILED" : "EVIDENCE_QUALIFIED",
+      rejectionReason: terminal ? record.verification.readyBlocker || "CANONICAL_CONTACT_GATE_REJECTED" : null,
+      scrapeGraphVerificationStatus: "VERIFICATION_REQUIRED",
+      scrapeGraphVerificationLastCheckedAt: now,
+      enrichmentProvider: "official_public_source",
+      enrichmentProviderStatus: terminal ? "FAILED" : "COMPLETED",
+      enrichmentResult: terminal
+        ? "Previously published-contact evidence was re-evaluated and remains blocked by canonical suppression or prior-contact protections."
+        : "Previously published-contact evidence was reclassified as discovery only; approved mailbox verification remains required before readiness.",
+      enrichmentLastProviderError: terminal ? record.verification.readyBlocker || "CANONICAL_CONTACT_GATE_REJECTED" : "VERIFICATION_REQUIRED",
+      enrichmentLastCheckedAt: now,
+      enrichmentUpdatedAt: now,
+      enrichmentTerminalAt: terminal ? now : null
+    }));
+  }
+  return normalized;
+}
+
+function publishedTarget(seed: ChannelSeedRecord, contact: NonNullable<ChannelSeedRecord["scannerValidatedContact"]>) {
+  return {
+    prospectChannel: seed.segment === "DIRECT" ? "DIRECT_NONPROFIT" as const : "PARTNER_ACCOUNTING" as const,
+    organization: seed.organization,
+    organizationDomain: seed.organizationDomain!,
+    domainSourceUrl: seed.officialOrganizationEvidenceUrl || seed.sourceUrl,
+    person: {
+      firstName: contact.firstName, lastName: contact.lastName, fullName: contact.fullName, currentTitle: contact.title,
+      titleSourceUrl: contact.sourceUrl, titleObservedAt: contact.observedAt,
+      responsibilityEvidence: "An independently fetched official organization page explicitly publishes this current role-fit work address."
+    }
+  };
 }
 
 export function verifierCreditCapCount(creditCap: number) {

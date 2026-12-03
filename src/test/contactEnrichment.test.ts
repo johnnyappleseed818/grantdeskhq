@@ -156,6 +156,25 @@ describe("normalized READY_TO_SEND policy", () => {
     expect(error.verification.verifierStatus).toBe("ERROR");
     expect(error.verification.readyBlocker).toContain("provider error");
   });
+
+  it("keeps a first-party published address out of READY until a verifier records a result", () => {
+    const record = buildContactEnrichmentRecord(target, [{
+      provider: "public",
+      status: "VERIFICATION_RESULT_MISSING",
+      email: "jordan.finance@example.org",
+      confidence: 100,
+      sourceUrls: [{ url: "https://example.org/team" }],
+      providerMetadata: { publishedByOrganization: true },
+      attemptedAt: "2026-12-03T00:00:00.000Z",
+      attempted: false,
+      providerRequestType: "AUTHORITATIVE_PUBLISHED_EMAIL",
+      finderResult: "FOUND",
+      verifierStatus: "VERIFICATION_RESULT_MISSING",
+      verificationSource: [{ url: "https://example.org/team" }]
+    }], clear, "2026-12-03T00:00:00.000Z");
+    expect(record.readyForHumanApproval).toBe(false);
+    expect(record.verification.verifierStatus).toBe("VERIFICATION_RESULT_MISSING");
+  });
 });
 
 describe("provider adapters", () => {

@@ -92,7 +92,13 @@ export async function enrichGtmContactWithHunter(target: EnrichmentTarget, envir
   return record;
 }
 
-/** Records an organization-published business email without a paid provider lookup. */
+/**
+ * Records an organization-published work address as contact discovery evidence.
+ * Publication proves neither mailbox deliverability nor permission to send, so
+ * this deliberately leaves the canonical verifier result missing. A separate
+ * approved verifier must produce the only `VERIFIED` result that can reach
+ * READY_TO_SEND.
+ */
 export async function recordPublishedGtmContact(target: EnrichmentTarget, email: string, sourceUrl: string, prior?: ContactEnrichmentRecord): Promise<ContactEnrichmentRecord> {
   const now = new Date().toISOString();
   const normalizedEmail = email.trim().toLowerCase();
@@ -102,7 +108,7 @@ export async function recordPublishedGtmContact(target: EnrichmentTarget, email:
   const suppression = await readGtmContactSuppression(normalizedEmail);
   const attempt = {
     provider: "public" as const,
-    status: "VERIFIED" as const,
+    status: "VERIFICATION_RESULT_MISSING" as const,
     email: normalizedEmail,
     confidence: 100,
     sourceUrls: [{ url: sourceUrl }],
@@ -111,8 +117,7 @@ export async function recordPublishedGtmContact(target: EnrichmentTarget, email:
     attempted: false,
     providerRequestType: "AUTHORITATIVE_PUBLISHED_EMAIL" as const,
     finderResult: "FOUND" as const,
-    verifierStatus: "VERIFIED" as const,
-    verificationTimestamp: now,
+    verifierStatus: "VERIFICATION_RESULT_MISSING" as const,
     verificationSource: [{ url: sourceUrl }]
   };
   const base = buildContactEnrichmentRecord(target, [attempt], suppression, now, prior);
