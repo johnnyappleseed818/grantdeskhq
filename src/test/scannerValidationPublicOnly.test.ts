@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { deflateSync } from "node:zlib";
 import type { ChannelSeedRecord } from "../lib/gtmChannelSeeds.ts";
 
 const persistence = vi.hoisted(() => ({
@@ -26,7 +27,7 @@ vi.mock("node:dns/promises", () => {
   return { lookup, default: { lookup } };
 });
 
-import { validateScannerSourceSeedsWithScrapeGraph } from "../../server/scannerScrapeGraphValidation.ts";
+import { extractPublicPdfText, validateScannerSourceSeedsWithScrapeGraph } from "../../server/scannerScrapeGraphValidation.ts";
 
 const seed = (id: string, sourceUrl = "https://myowf.org/fiscalsponsorship"): ChannelSeedRecord => ({
   id, organization: "Oregon Wildlife Foundation", segment: "PARTNER", targetRoleGroup: ["Nonprofit Practice Lead"], source: "chatgpt_scanner_drive", sourceUrl,
@@ -55,6 +56,49 @@ describe("public-only scanner validation", () => {
     expect(provider.extract).not.toHaveBeenCalled();
     expect(persistence.saveGtmChannelSeed).toHaveBeenCalledTimes(1);
     expect(persistence.saveGtmChannelSeed).toHaveBeenCalledWith(expect.objectContaining({ id: target.id, lifecycle: "EVIDENCE_QUALIFIED", organizationDomain: "myowf.org", qualificationProvider: "independent_public_source" }));
+  });
+
+  it("reads bounded official award PDF text before public-only validation without a provider call", async () => {
+    const target = { ...seed("channel_seed_pdfpdfpdfpdfpdfpdfpdfp", "https://awards.example/awardees.pdf"), organization: "Example Grant Nonprofit", segment: "DIRECT" as const, scannerClaimedDomain: "example.org" };
+    persistence.listGtmChannelSeeds.mockResolvedValue([target]);
+    const pdf = Buffer.concat([
+      Buffer.from("%PDF-1.4\n1 0 obj\n<< /Filter /FlateDecode >>\nstream\n", "latin1"),
+      deflateSync(Buffer.from("BT (Example Grant Nonprofit received an award for grant reporting compliance.) Tj ET", "latin1")),
+      Buffer.from("\nendstream\nendobj\n%%EOF", "latin1")
+    ]);
+    expect(extractPublicPdfText(pdf)).toContain("Example Grant Nonprofit");
+    vi.stubGlobal("fetch", vi.fn(async (input: string | URL) => {
+      const url = String(input);
+      if (url.includes("awardees.pdf")) return new Response(pdf, { status: 200, headers: { "content-type": "application/pdf", "content-length": String(pdf.byteLength) } });
+      return new Response("<meta property=\"og:site_name\" content=\"Example Grant Nonprofit\"><script type=\"application/ld+json\">{\"name\":\"Example Grant Nonprofit\",\"@type\":\"Organization\"}</script><p>Example Grant Nonprofit grant reporting services.</p>", { status: 200, headers: { "content-length": "240" } });
+    }));
+
+    const result = await validateScannerSourceSeedsWithScrapeGraph({}, { onlyCanonicalRecordIds: [target.id], allowPaidFallback: false });
+
+    expect(result).toMatchObject({ selected: 1, validated: 1, deferred: 0 });
+    expect(provider.readBalance).not.toHaveBeenCalled();
+    expect(provider.extract).not.toHaveBeenCalled();
+    expect(persistence.saveGtmChannelSeed).toHaveBeenCalledWith(expect.objectContaining({ id: target.id, lifecycle: "EVIDENCE_QUALIFIED", organizationDomain: "example.org", qualificationProvider: "independent_public_source" }));
+  });
+
+  it("reconsiders a pre-parser PDF rejection once without reopening other terminal records", async () => {
+    const target = { ...seed("channel_seed_pdfrecoverypdfrecover", "https://awards.example/awardees.pdf"), organization: "Example Grant Nonprofit", segment: "DIRECT" as const, scannerClaimedDomain: "example.org", lifecycle: "REJECTED" as const, rejectionReason: "SOURCE_CLAIM_NOT_INDEPENDENTLY_VERIFIED", validationDisposition: "REJECTED" as const };
+    persistence.listGtmChannelSeeds.mockResolvedValue([target]);
+    const pdf = Buffer.concat([
+      Buffer.from("%PDF-1.4\n<< /Filter /FlateDecode >>\nstream\n", "latin1"),
+      deflateSync(Buffer.from("(Example Grant Nonprofit received an award for reporting compliance.)", "latin1")),
+      Buffer.from("\nendstream", "latin1")
+    ]);
+    vi.stubGlobal("fetch", vi.fn(async (input: string | URL) => String(input).includes("awardees.pdf")
+      ? new Response(pdf, { status: 200, headers: { "content-type": "application/pdf", "content-length": String(pdf.byteLength) } })
+      : new Response("<meta property=\"og:site_name\" content=\"Example Grant Nonprofit\"><script type=\"application/ld+json\">{\"name\":\"Example Grant Nonprofit\"}</script><p>Example Grant Nonprofit grant reporting services.</p>", { status: 200, headers: { "content-length": "220" } })));
+
+    const result = await validateScannerSourceSeedsWithScrapeGraph({}, { onlyCanonicalRecordIds: [target.id], allowPaidFallback: false });
+
+    expect(result).toMatchObject({ selected: 1, validated: 1, deferred: 0 });
+    expect(provider.readBalance).not.toHaveBeenCalled();
+    expect(provider.extract).not.toHaveBeenCalled();
+    expect(persistence.saveGtmChannelSeed).toHaveBeenCalledWith(expect.objectContaining({ lifecycle: "EVIDENCE_QUALIFIED", scannerUnknownFields: expect.objectContaining({ publicSourceParserVersion: "pdf-text-v1" }) }));
   });
 
   it("carries one explicitly published same-domain executive address forward for verification without fallback extraction", async () => {

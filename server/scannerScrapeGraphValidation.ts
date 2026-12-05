@@ -1,4 +1,5 @@
 import { lookup } from "node:dns/promises";
+import { inflateSync } from "node:zlib";
 import { createGtmScannerRecoveryCohort, listGtmChannelSeeds, listGtmScannerImportReceipts, listGtmScannerRecoveryCohorts, readGtmScannerRecoveryCohort, saveGtmChannelSeed, type GtmScannerRecoveryCohort } from "./persistence.ts";
 import { extractPublicOrganizationEvidence, readScrapeGraphCreditBalance, scrapeGraphBudgetAllowsCall, scrapeGraphRuntimeConfiguration } from "./scrapeGraphEvidence.ts";
 import { attachScannerSupplementalIdentityEvidence, supplementalOrganizationNames } from "./scannerDallasFoundationIdentityEvidence.ts";
@@ -20,6 +21,7 @@ export function scannerPaidFallbackAllowed(env: NodeJS.ProcessEnv = process.env,
 // `/about/staff-and-board-of-directors`) without matching unrelated words
 // such as `/staffing`. The same bounded, same-host page rules still apply.
 const officialContactPath = /\/(?:staff|team|leadership|people|about|contact|finance|grants|who-we-are|our-team)(?:[-_/]|$)/i;
+const publicSourceParserVersion = "pdf-text-v1";
 
 /** Scanner and structured-award rows are organization research only. Direct,
  * independently fetched public evidence is the normal qualification route.
@@ -180,7 +182,7 @@ export function isPermittedScannerBatchId(batchId: string) {
  * record, while post-cohort retries immediately return to normal bounded
  * scheduling so a bad batch can never starve the production queue. */
 export function prioritizeScannerValidationCandidates(seeds: readonly ChannelSeedRecord[], cohorts: readonly GtmScannerRecoveryCohort[], now: string, env: NodeJS.ProcessEnv = process.env) {
-  const due = seeds.filter((seed) => requiresIndependentPublicValidation(seed) && scannerValidationDueForScrapeGraph(seed, now, env));
+  const due = seeds.filter((seed) => requiresIndependentPublicValidation(seed) && (scannerValidationDueForScrapeGraph(seed, now, env) || parserRecoveryDue(seed)));
   const cohortById = new Map<string, GtmScannerRecoveryCohort>();
   for (const cohort of cohorts.filter((entry) => entry.segment === "DIRECT")) {
     for (const id of cohort.canonicalRecordIds) {
@@ -339,6 +341,7 @@ async function qualifyWithIndependentOfficialEvidence(seed: ChannelSeedRecord, o
       ? "An independently fetched official organization page explicitly publishes a current role-fit work email. Instantly standalone verification remains required before readiness."
       : "Discovery evidence and an independently fetched official organization page support qualification. A current role-fit work email remains unresolved; no paid contact discovery was performed.",
     enrichmentUpdatedAt: now,
+    scannerUnknownFields: parserVersionFields(seed),
     qualificationReasons: [...seed.qualificationReasons, "Independent official organization page confirms the organization identity and domain."]
   });
 }
@@ -432,10 +435,22 @@ async function record(seed: ChannelSeedRecord, disposition: "DEFERRED" | "REJECT
   const attempts = (seed.validationAttemptCount || 0) + 1;
   const exhausted = disposition === "DEFERRED" && attempts >= configuredMaxAttempts(env);
   const final = exhausted ? "REJECTED" : disposition;
-  await saveGtmChannelSeed({ ...seed, lifecycle: final === "REJECTED" ? "REJECTED" : "ROLE_UNRESOLVED", rejectionReason: exhausted ? `${reason}_RETRY_EXHAUSTED` : reason, enrichmentProvider: provider, enrichmentProviderStatus: final === "REJECTED" ? "FAILED" : "PROCESSING", enrichmentLastProviderError: httpStatus ? `${reason} HTTP_${httpStatus}${requestId ? ` REQUEST_${requestId}` : ""}`.slice(0, 500) : reason, enrichmentResult: detail, qualificationProvider: provider === "public_source" ? "independent_public_source" : "scrapegraphai_extract+public_source", qualificationUpdatedAt: now, validationDisposition: final, validationAttemptCount: attempts, validationLastAttemptAt: now, validationNextAttemptAt: final === "DEFERRED" ? retryAt(now, attempts) : null, enrichmentUpdatedAt: now });
+  await saveGtmChannelSeed({ ...seed, lifecycle: final === "REJECTED" ? "REJECTED" : "ROLE_UNRESOLVED", rejectionReason: exhausted ? `${reason}_RETRY_EXHAUSTED` : reason, enrichmentProvider: provider, enrichmentProviderStatus: final === "REJECTED" ? "FAILED" : "PROCESSING", enrichmentLastProviderError: httpStatus ? `${reason} HTTP_${httpStatus}${requestId ? ` REQUEST_${requestId}` : ""}`.slice(0, 500) : reason, enrichmentResult: detail, qualificationProvider: provider === "public_source" ? "independent_public_source" : "scrapegraphai_extract+public_source", qualificationUpdatedAt: now, validationDisposition: final, validationAttemptCount: attempts, validationLastAttemptAt: now, validationNextAttemptAt: final === "DEFERRED" ? retryAt(now, attempts) : null, enrichmentUpdatedAt: now, scannerUnknownFields: parserVersionFields(seed) });
 }
 function outcome(seed: ChannelSeedRecord, disposition: Outcome["disposition"], reason: string, providerHttpStatus: number | null = null, providerRequestId: string | null = null): Outcome { return { canonicalRecordId: seed.id, segment: seed.segment, disposition, reason, providerHttpStatus, providerRequestId }; }
 export function scannerValidationDueForScrapeGraph(seed: ChannelSeedRecord, now: string, env: NodeJS.ProcessEnv = process.env) { if (seed.lifecycle === "DISCOVERED") return true; if (seed.lifecycle !== "ROLE_UNRESOLVED") return false; const attempts = seed.validationAttemptCount || 0; if (attempts >= configuredMaxAttempts(env)) return false; if (seed.validationDisposition && seed.validationDisposition !== "DEFERRED") return false; const next = Date.parse(seed.validationNextAttemptAt || ""); return !Number.isFinite(next) || next <= Date.parse(now); }
+function parserRecoveryDue(seed: ChannelSeedRecord) {
+  if (seed.lifecycle !== "REJECTED" || seed.rejectionReason !== "SOURCE_CLAIM_NOT_INDEPENDENTLY_VERIFIED") return false;
+  if (String(seed.scannerUnknownFields?.publicSourceParserVersion || "") === publicSourceParserVersion) return false;
+  try { return new URL(seed.sourceUrl).pathname.toLowerCase().endsWith(".pdf"); } catch { return false; }
+}
+function parserVersionFields(seed: ChannelSeedRecord) {
+  try {
+    return new URL(seed.sourceUrl).pathname.toLowerCase().endsWith(".pdf")
+      ? { ...seed.scannerUnknownFields, publicSourceParserVersion }
+      : seed.scannerUnknownFields;
+  } catch { return seed.scannerUnknownFields; }
+}
 function needsScopedPublicContactRefresh(seed: ChannelSeedRecord) {
   if (String(seed.scannerValidatedContact?.email || "").trim()) return false;
   if (seed.lifecycle === "EVIDENCE_QUALIFIED") return true;
@@ -494,7 +509,39 @@ function mentionsOrganization(text: string, organization: string) {
   return distinctive.length >= 4 && distinctive.every((part) => text.includes(part));
 }
 async function publicText(source: URL) { return (await publicDocument(source)).toLowerCase().replace(/[^a-z0-9@._+-]+/g, " "); }
-async function publicDocument(source: URL) { try { const addresses = await lookup(source.hostname, { all: true, verbatim: true }); if (!addresses.length || addresses.some((entry) => privateAddress(entry.address))) return ""; const response = await fetch(source, { redirect: "error", headers: { Accept: "text/html,application/pdf;q=0.9" }, signal: AbortSignal.timeout(15_000) }); if (!response.ok || Number(response.headers.get("content-length") || 0) > 512_000) return ""; return await boundedText(response, 512_000); } catch { return ""; } }
-async function boundedText(response: Response, maximum: number) { const reader = response.body?.getReader(); if (!reader) return ""; const chunks: Uint8Array[] = []; let size = 0; try { while (true) { const { done, value } = await reader.read(); if (done) break; size += value.byteLength; if (size > maximum) { await reader.cancel(); return ""; } chunks.push(value); } } finally { reader.releaseLock(); } const bytes = new Uint8Array(size); let offset = 0; for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; } return new TextDecoder().decode(bytes); }
+async function publicDocument(source: URL) {
+  try {
+    const addresses = await lookup(source.hostname, { all: true, verbatim: true });
+    if (!addresses.length || addresses.some((entry) => privateAddress(entry.address))) return "";
+    const response = await fetch(source, { redirect: "error", headers: { Accept: "text/html,application/pdf;q=0.9" }, signal: AbortSignal.timeout(15_000) });
+    if (!response.ok || Number(response.headers.get("content-length") || 0) > 512_000) return "";
+    const bytes = await boundedBytes(response, 512_000);
+    const isPdf = /application\/pdf/i.test(response.headers.get("content-type") || "") || source.pathname.toLowerCase().endsWith(".pdf");
+    return isPdf ? extractPublicPdfText(bytes) : new TextDecoder().decode(bytes);
+  } catch { return ""; }
+}
+async function boundedBytes(response: Response, maximum: number) { const reader = response.body?.getReader(); if (!reader) return new Uint8Array(); const chunks: Uint8Array[] = []; let size = 0; try { while (true) { const { done, value } = await reader.read(); if (done) break; size += value.byteLength; if (size > maximum) { await reader.cancel(); return new Uint8Array(); } chunks.push(value); } } finally { reader.releaseLock(); } const bytes = new Uint8Array(size); let offset = 0; for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; } return bytes; }
+/** Extract only literal strings from a bounded public PDF. Unsupported
+ * encodings fail closed, leaving the record deferred rather than inventing
+ * organization evidence. */
+export function extractPublicPdfText(bytes: Uint8Array) {
+  const pdf = Buffer.from(bytes).toString("latin1");
+  const streams = [pdf];
+  for (const match of pdf.matchAll(/\/Filter\s*\/FlateDecode[\s\S]{0,4096}?stream\r?\n([\s\S]*?)\r?\nendstream/g)) {
+    try { streams.push(inflateSync(Buffer.from(match[1] || "", "latin1"), { maxOutputLength: 1_048_576 }).toString("latin1")); } catch { /* malformed stream is not evidence */ }
+  }
+  return streams.flatMap(pdfLiteralStrings).join(" ").replace(/\s+/g, " ").trim();
+}
+function pdfLiteralStrings(stream: string) {
+  const values: string[] = [];
+  for (const match of stream.matchAll(/\((?:\\[0-7]{1,3}|\\[nrtbf()\\]|[^\\()])*\)/g)) {
+    const literal = (match[0] || "").slice(1, -1);
+    values.push(literal.replace(/\\([0-7]{1,3}|[nrtbf()\\])/g, (_escape, value: string) => {
+      if (/^[0-7]+$/.test(value)) return String.fromCharCode(parseInt(value, 8));
+      return ({ n: "\n", r: "\r", t: "\t", b: "\b", f: "\f" } as Record<string, string>)[value] || value;
+    }));
+  }
+  return values;
+}
 function privateAddress(address: string) { const value = address.toLowerCase(); return value === "::1" || value.startsWith("fe80:") || value.startsWith("fc") || value.startsWith("fd") || /^(127\.|10\.|192\.168\.|169\.254\.|172\.(1[6-9]|2\d|3[01])\.)/.test(value); }
 function publicSource(value: string) { try { const url = new URL(value); const host = url.hostname.toLowerCase().replace(/^www\./, ""); return url.protocol === "https:" && !url.username && !url.password && !/^(localhost|metadata\.google\.internal|127\.|10\.|192\.168\.|169\.254\.)/.test(host) ? url : null; } catch { return null; } }
