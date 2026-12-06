@@ -68,6 +68,7 @@ describe("Gmail OAuth connection safeguards", () => {
     await applyManualGmailSuppression({ email: "", organizationDomain: "example.org", organizationWide: true, reason: "opt_out" });
     expect(recordGtmContactSuppression).toHaveBeenCalledWith("grants@example.org", ["do_not_contact"], "gmail_manual_admin");
     expect(recordGtmOrganizationSuppression).toHaveBeenCalledWith("example.org", ["opt_out"], "gmail_manual_admin");
+    await expect(applyManualGmailSuppression({ email: "not-an-email", reason: "do_not_contact" })).rejects.toThrow(/valid recipient email/i);
   });
 
   it("does not claim a missing OAuth client is a connected mailbox", async () => {
