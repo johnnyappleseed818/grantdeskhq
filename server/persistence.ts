@@ -1607,7 +1607,7 @@ export async function createUnattributedProviderOutcomeQuarantine(input: {
   return { quarantine: record, created };
 }
 
-export async function readGtmContactSuppression(email: string): Promise<SuppressionCheck> {
+export async function readGtmContactSuppression(email: string, organizationDomain = ""): Promise<SuppressionCheck> {
   const normalizedEmail = email.trim().toLowerCase();
   const checkedAt = new Date().toISOString();
   if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(normalizedEmail)) {
@@ -1623,6 +1623,9 @@ export async function readGtmContactSuppression(email: string): Promise<Suppress
     const record = document ? decodeFields(document.fields || {}) : {};
     const suppressionReasons = parseSuppressionReasons(record.reasonsJson);
     if (suppressionReasons.length) return { status: "BLOCKED", reasons: suppressionReasons, checkedAt, sourcesChecked: ["gtm/contact-suppressions/records"] };
+    const organizationSuppression = organizationDomain ? await readGtmOrganizationSuppression(organizationDomain) : null;
+    if (organizationSuppression?.status === "BLOCKED") return { status: "BLOCKED", reasons: organizationSuppression.reasons, checkedAt, sourcesChecked: ["gtm/contact-suppressions/records", ...organizationSuppression.sourcesChecked] };
+    if (organizationSuppression?.status === "UNKNOWN") return { status: "UNKNOWN", reasons: organizationSuppression.reasons, checkedAt, sourcesChecked: ["gtm/contact-suppressions/records"] };
     const existingSignup = await organizationExistsForEmail(accessToken, normalizedEmail);
     if (existingSignup) return { status: "BLOCKED", reasons: ["existing signup or customer record"], checkedAt, sourcesChecked: ["gtm/contact-suppressions/records", "organizations.ownerEmail"] };
     return { status: "CLEAR", reasons: [], checkedAt, sourcesChecked: ["gtm/contact-suppressions/records", "organizations.ownerEmail"] };
@@ -1649,6 +1652,214 @@ export async function recordGtmContactSuppression(email: string, reasons: string
     source: source.slice(0, 160),
     updatedAt: new Date().toISOString()
   }, "GTM contact suppression");
+}
+
+/** A durable organization-wide block is deliberately separate from a
+ * recipient-level suppression. It is only written after a confirmed,
+ * explicit organization-wide request and is checked by every sender that
+ * knows the recipient organization domain. */
+export async function readGtmOrganizationSuppression(organizationDomain: string): Promise<SuppressionCheck> {
+  const normalizedDomain = normalizeSuppressionOrganizationDomain(organizationDomain);
+  const checkedAt = new Date().toISOString();
+  if (!normalizedDomain) return { status: "UNKNOWN", reasons: ["A valid organization domain is required before organization-wide suppression can be checked."], checkedAt, sourcesChecked: [] };
+  try {
+    const accessToken = await gcpToken();
+    const documentId = organizationSuppressionDocumentId(normalizedDomain);
+    const response = await authorizedFetch(`${firestoreBase}/gtm/contact-suppressions/organizations/${documentId}`, accessToken);
+    if (!response.ok && response.status !== 404) throw new Error(`Organization suppression document status ${response.status}`);
+    if (response.status === 404) return { status: "CLEAR", reasons: [], checkedAt, sourcesChecked: ["gtm/contact-suppressions/organizations"] };
+    const reasons = parseSuppressionReasons(decodeFields(((await response.json()) as { fields?: Record<string, FirestoreValue> }).fields || {}).reasonsJson);
+    return reasons.length
+      ? { status: "BLOCKED", reasons, checkedAt, sourcesChecked: ["gtm/contact-suppressions/organizations"] }
+      : { status: "CLEAR", reasons: [], checkedAt, sourcesChecked: ["gtm/contact-suppressions/organizations"] };
+  } catch {
+    return { status: "UNKNOWN", reasons: ["Organization-wide suppression could not be read safely."], checkedAt, sourcesChecked: [] };
+  }
+}
+
+export async function recordGtmOrganizationSuppression(organizationDomain: string, reasons: string[], source: string) {
+  const normalizedDomain = normalizeSuppressionOrganizationDomain(organizationDomain);
+  if (!normalizedDomain) throw new Error("A valid non-consumer organization domain is required for organization-wide suppression.");
+  const allowed = new Set(["unsubscribe", "opt_out", "do_not_contact", "complaint", "hard_bounce"]);
+  const acceptedReasons = reasons.map((reason) => reason.trim().toLowerCase()).filter((reason) => allowed.has(reason));
+  if (!acceptedReasons.length) throw new Error("Organization-wide suppression requires an explicit suppression reason.");
+  const accessToken = await gcpToken();
+  const documentId = organizationSuppressionDocumentId(normalizedDomain);
+  const path = `gtm/contact-suppressions/organizations/${documentId}`;
+  const existingResponse = await authorizedFetch(`${firestoreBase}/${path}`, accessToken);
+  if (!existingResponse.ok && existingResponse.status !== 404) throw new Error(`Organization suppression record could not be read (${existingResponse.status}).`);
+  const existing = existingResponse.status === 404
+    ? []
+    : parseSuppressionReasons(decodeFields(((await existingResponse.json()) as { fields?: Record<string, FirestoreValue> }).fields || {}).reasonsJson);
+  await writeDocument(accessToken, path, {
+    organizationDomainHash: documentId,
+    reasonsJson: JSON.stringify([...new Set([...existing, ...acceptedReasons])]),
+    source: source.slice(0, 160),
+    updatedAt: new Date().toISOString()
+  }, "GTM organization suppression");
+}
+
+export interface GmailOAuthStateRecord {
+  stateHash: string;
+  adminEmail: string;
+  createdAt: string;
+  expiresAt: string;
+}
+
+export interface GmailConnectionRecord {
+  connectionVersion: "gmail-oauth-v1";
+  connectedAt: string;
+  updatedAt: string;
+  authorizedBy: string;
+  gmailAccountEmail: string;
+  senderEmail: string;
+  senderIdentity: "PRIMARY" | "VERIFIED_ALIAS";
+  grantedScopes: string[];
+  refreshTokenCiphertext: string;
+  refreshTokenIv: string;
+  refreshTokenTag: string;
+  lastValidatedAt: string;
+}
+
+export interface GmailInboundReplyRecord {
+  messageId: string;
+  threadId: string;
+  fromEmail: string;
+  receivedAt: string;
+  classification: "OPT_OUT" | "ORGANIZATION_OPT_OUT" | "REPLY" | "AUTO_REPLY" | "UNCLASSIFIED";
+  status: "PROCESSED" | "RETRYABLE";
+  source: "gmail";
+  processedAt: string;
+}
+
+export interface GmailUnsubscribeTokenRecord {
+  tokenId: string;
+  createdAt: string;
+  expiresAt: string;
+  emailCiphertext: string;
+  emailIv: string;
+  emailTag: string;
+  organizationDomain: string;
+}
+
+export interface GmailOutboundReservation {
+  idempotencyKey: string;
+  canonicalRecordId: string;
+  emailHash: string;
+  organizationDomainHash: string;
+  status: "RESERVED" | "ACCEPTED" | "AMBIGUOUS";
+  createdAt: string;
+  updatedAt: string;
+  providerMessageId: string;
+}
+
+function gmailConnectionPath() { return "gtm/gmail/connection/current"; }
+function gmailStatePath(stateHash: string) { return `gtm/gmail/oauth-states/${safeDocumentId(stateHash)}`; }
+function gmailStateRedemptionPath(stateHash: string) { return `gtm/gmail/oauth-redemptions/${safeDocumentId(stateHash)}`; }
+function gmailInboundReplyPath(messageId: string) { return `gtm/gmail/inbound-replies/${safeDocumentId(messageId)}`; }
+function gmailUnsubscribeTokenPath(tokenId: string) { return `gtm/gmail/unsubscribe-tokens/${safeDocumentId(tokenId)}`; }
+function gmailOutboundReservationPath(idempotencyKey: string) { return `gtm/gmail/outbound-reservations/${safeDocumentId(createHash("sha256").update(idempotencyKey).digest("hex"))}`; }
+
+export async function saveGmailOAuthState(record: GmailOAuthStateRecord) {
+  const created = await writeDocumentIfAbsent(await gcpToken(), gmailStatePath(record.stateHash), {
+    stateJson: JSON.stringify(record), createdAt: record.createdAt, expiresAt: record.expiresAt
+  });
+  if (!created) throw new Error("Gmail OAuth state collision.");
+}
+
+export async function consumeGmailOAuthState(stateHash: string): Promise<GmailOAuthStateRecord | null> {
+  const accessToken = await gcpToken();
+  const response = await authorizedFetch(`${firestoreBase}/${gmailStatePath(stateHash)}`, accessToken);
+  if (response.status === 404) return null;
+  if (!response.ok) throw new Error(`Gmail OAuth state could not be loaded (${response.status}).`);
+  let record: GmailOAuthStateRecord;
+  try { record = JSON.parse(String(decodeFields(((await response.json()) as { fields?: Record<string, FirestoreValue> }).fields || {}).stateJson || "")) as GmailOAuthStateRecord; }
+  catch { return null; }
+  if (!record.stateHash || Date.parse(record.expiresAt) <= Date.now()) return null;
+  const redeemed = await writeDocumentIfAbsent(accessToken, gmailStateRedemptionPath(stateHash), { stateHash, redeemedAt: new Date().toISOString(), adminEmail: record.adminEmail });
+  return redeemed ? record : null;
+}
+
+export async function saveGmailConnection(record: GmailConnectionRecord) {
+  await writeDocument(await gcpToken(), gmailConnectionPath(), {
+    connectionJson: JSON.stringify(record), updatedAt: record.updatedAt, senderEmail: record.senderEmail, senderIdentity: record.senderIdentity
+  }, "Gmail OAuth connection");
+}
+
+export async function readGmailConnection(): Promise<GmailConnectionRecord | null> {
+  const response = await authorizedFetch(`${firestoreBase}/${gmailConnectionPath()}`, await gcpToken());
+  if (response.status === 404) return null;
+  if (!response.ok) throw new Error(`Gmail OAuth connection could not be loaded (${response.status}).`);
+  try {
+    const record = JSON.parse(String(decodeFields(((await response.json()) as { fields?: Record<string, FirestoreValue> }).fields || {}).connectionJson || "")) as GmailConnectionRecord;
+    return record.connectionVersion === "gmail-oauth-v1" && record.senderEmail && record.refreshTokenCiphertext ? record : null;
+  } catch { return null; }
+}
+
+export async function saveGmailInboundReply(record: GmailInboundReplyRecord) {
+  await writeDocument(await gcpToken(), gmailInboundReplyPath(record.messageId), { replyJson: JSON.stringify(record), processedAt: record.processedAt, status: record.status });
+}
+
+export async function readGmailInboundReply(messageId: string): Promise<GmailInboundReplyRecord | null> {
+  const response = await authorizedFetch(`${firestoreBase}/${gmailInboundReplyPath(messageId)}`, await gcpToken());
+  if (response.status === 404) return null;
+  if (!response.ok) throw new Error(`Gmail inbound reply could not be loaded (${response.status}).`);
+  try { return JSON.parse(String(decodeFields(((await response.json()) as { fields?: Record<string, FirestoreValue> }).fields || {}).replyJson || "")) as GmailInboundReplyRecord; }
+  catch { return null; }
+}
+
+export async function saveGmailUnsubscribeToken(record: GmailUnsubscribeTokenRecord) {
+  await writeDocument(await gcpToken(), gmailUnsubscribeTokenPath(record.tokenId), { tokenJson: JSON.stringify(record), expiresAt: record.expiresAt, createdAt: record.createdAt });
+}
+
+export async function readGmailUnsubscribeToken(tokenId: string): Promise<GmailUnsubscribeTokenRecord | null> {
+  const response = await authorizedFetch(`${firestoreBase}/${gmailUnsubscribeTokenPath(tokenId)}`, await gcpToken());
+  if (response.status === 404) return null;
+  if (!response.ok) throw new Error(`Gmail unsubscribe token could not be loaded (${response.status}).`);
+  try {
+    const record = JSON.parse(String(decodeFields(((await response.json()) as { fields?: Record<string, FirestoreValue> }).fields || {}).tokenJson || "")) as GmailUnsubscribeTokenRecord;
+    return record.tokenId && Date.parse(record.expiresAt) > Date.now() ? record : null;
+  } catch { return null; }
+}
+
+export async function reserveGmailOutboundMessage(input: { idempotencyKey: string; canonicalRecordId: string; email: string; organizationDomain: string }) {
+  const email = input.email.trim().toLowerCase();
+  if (!input.idempotencyKey.trim() || !input.canonicalRecordId.trim() || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) throw new Error("Gmail outbound reservation requires a canonical record, idempotency key, and valid recipient address.");
+  const now = new Date().toISOString();
+  const record: GmailOutboundReservation = {
+    idempotencyKey: input.idempotencyKey,
+    canonicalRecordId: input.canonicalRecordId,
+    emailHash: contactSuppressionDocumentId(email),
+    organizationDomainHash: normalizeSuppressionOrganizationDomain(input.organizationDomain) ? organizationSuppressionDocumentId(normalizeSuppressionOrganizationDomain(input.organizationDomain)) : "",
+    status: "RESERVED",
+    createdAt: now,
+    updatedAt: now,
+    providerMessageId: ""
+  };
+  const created = await writeDocumentIfAbsent(await gcpToken(), gmailOutboundReservationPath(input.idempotencyKey), { reservationJson: JSON.stringify(record), createdAt: now, status: record.status });
+  return { created, reservation: record };
+}
+
+export async function completeGmailOutboundMessage(idempotencyKey: string, providerMessageId: string) {
+  const path = gmailOutboundReservationPath(idempotencyKey);
+  const response = await authorizedFetch(`${firestoreBase}/${path}`, await gcpToken());
+  if (!response.ok) throw new Error(`Gmail outbound reservation could not be loaded (${response.status}).`);
+  const fields = decodeFields(((await response.json()) as { fields?: Record<string, FirestoreValue> }).fields || {});
+  const current = JSON.parse(String(fields.reservationJson || "")) as GmailOutboundReservation;
+  const completed: GmailOutboundReservation = { ...current, status: "ACCEPTED", providerMessageId: providerMessageId.slice(0, 256), updatedAt: new Date().toISOString() };
+  await writeDocument(await gcpToken(), path, { reservationJson: JSON.stringify(completed), createdAt: completed.createdAt, status: completed.status }, "Gmail outbound reservation");
+  return completed;
+}
+
+export async function markGmailOutboundAmbiguous(idempotencyKey: string) {
+  const path = gmailOutboundReservationPath(idempotencyKey);
+  const response = await authorizedFetch(`${firestoreBase}/${path}`, await gcpToken());
+  if (!response.ok) throw new Error(`Gmail outbound reservation could not be loaded (${response.status}).`);
+  const fields = decodeFields(((await response.json()) as { fields?: Record<string, FirestoreValue> }).fields || {});
+  const current = JSON.parse(String(fields.reservationJson || "")) as GmailOutboundReservation;
+  const ambiguous: GmailOutboundReservation = { ...current, status: "AMBIGUOUS", updatedAt: new Date().toISOString() };
+  await writeDocument(await gcpToken(), path, { reservationJson: JSON.stringify(ambiguous), createdAt: ambiguous.createdAt, status: ambiguous.status }, "Gmail outbound reservation");
+  return ambiguous;
 }
 
 export type LifecycleEventName = "assessment_viewed" | "account_created" | "first_report_started" | "source_file_added" | "ready_to_generate" | "report_generation_started" | "report_generated" | "report_viewed" | "pricing_viewed" | "checkout_started" | "checkout_completed" | "subscription_started" | "payment_failed" | "nudge_sent" | "sales_assist_created";
@@ -2838,6 +3049,17 @@ function feedbackFromRecord(record: Record<string, unknown>): FeedbackSubmission
 
 function contactSuppressionDocumentId(email: string) {
   return `email_${createHash("sha256").update(email.trim().toLowerCase()).digest("hex").slice(0, 40)}`;
+}
+
+function organizationSuppressionDocumentId(domain: string) {
+  return `organization_${createHash("sha256").update(domain.trim().toLowerCase()).digest("hex").slice(0, 40)}`;
+}
+
+function normalizeSuppressionOrganizationDomain(value: string) {
+  const domain = value.trim().toLowerCase().replace(/^www\./, "");
+  if (!/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/.test(domain)) return "";
+  if (/(?:^|\.)(gmail|yahoo|hotmail|outlook)\.com$/.test(domain)) return "";
+  return domain;
 }
 
 function parseSuppressionReasons(value: unknown) {

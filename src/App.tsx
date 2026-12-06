@@ -21,6 +21,7 @@ import { ResourcesPage } from "./pages/ResourcesPage";
 import { ContactFeedbackPage } from "./pages/ContactFeedbackPage";
 import { PartnersPage } from "./pages/PartnersPage";
 import { GtmFeedbackPage } from "./pages/GtmFeedbackPage";
+import { GtmGmailConnectionPage } from "./pages/GtmGmailConnectionPage";
 import { AccountPage } from "./pages/AccountPage";
 import { AuthProvider } from "./lib/auth";
 import { AnalyticsManager } from "./lib/analytics";
@@ -64,6 +65,7 @@ export default function App() {
           <Route path="workspace" element={<WorkspacePage />} />
           <Route path="account" element={<AccountPage />} />
           <Route path="gtm" element={<GtmDashboardPage />} />
+          <Route path="gtm/gmail" element={<GtmGmailConnectionPage />} />
           <Route path="gtm/seo/content/:draftId" element={<GtmContentReviewPage />} />
           <Route path="gtm/feedback" element={<GtmFeedbackPage />} />
           <Route path="internal/reliability" element={<ReliabilityDashboardPage />} />

@@ -57,6 +57,7 @@ import { createOrReadScannerDirectRecoveryCohort, validateScannerSourceSeedsWith
 import { listGtmScannerImportReceipts, listGtmScannerReceiptMirrorStatuses, saveGtmScannerReceiptMirrorStatus } from "./persistence.ts";
 import { handleGrantReportingMcp } from "./chatgptGrantReportingMcp.ts";
 import { approveGrantReportingMcpAuthorization, exchangeGrantReportingMcpToken, grantReportingMcpAuthorizationMetadata, grantReportingMcpResourceMetadata, grantReportingMcpUserInfo, registerGrantReportingMcpClient } from "./chatgptGrantReportingOAuth.ts";
+import { applyManualGmailSuppression, completeGmailOAuthConnection, gmailConnectionStatus, processGmailUnsubscribe, reconcileGmailReplies, startGmailOAuthConnection, verifyGmailConnection } from "./gmailOAuth.ts";
 
 const port = Number(process.env.PORT || 8080);
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../dist");
@@ -82,6 +83,7 @@ const clientApplicationRoutes = new Set([
   "/account",
   "/compile",
   "/gtm",
+  "/gtm/gmail",
   "/gtm/seo/content",
   "/gtm/feedback",
   "/internal/reliability",
@@ -163,6 +165,13 @@ createServer(async (request, response) => {
     if (url.pathname === "/api/feedback") return await handleFeedback(request, response);
     if (url.pathname === "/api/gtm/feedback") return await handleGtmFeedback(request, response);
     if (url.pathname === "/api/gtm/access") return await handleGtmAccess(request, response);
+    if (url.pathname === "/api/gtm/gmail/connection") return await handleGmailConnection(request, response);
+    if (url.pathname === "/api/gtm/gmail/oauth/start") return await handleGmailOAuthStart(request, response);
+    if (url.pathname === "/api/gtm/gmail/oauth/callback") return await handleGmailOAuthCallback(response, url);
+    if (url.pathname === "/api/gtm/gmail/verify") return await handleGmailVerify(request, response);
+    if (url.pathname === "/api/gtm/gmail/suppression") return await handleGmailManualSuppression(request, response);
+    if (url.pathname === "/api/gtm/gmail/unsubscribe") return await handleGmailUnsubscribe(request, response, url);
+    if (url.pathname === "/unsubscribe") return handleGmailUnsubscribePage(request, response, url);
     if (url.pathname === "/api/gtm/opportunities") return await handleGtmOpportunities(request, response);
     if (url.pathname === "/api/gtm/opportunity-clusters") return await handleGtmOpportunityClusters(request, response);
     if (url.pathname === "/api/gtm/opportunity-clusters/reconcile") return await handleGtmOpportunityClustersReconcile(request, response);
@@ -379,6 +388,67 @@ async function handleGtmAccess(request: IncomingMessage, response: ServerRespons
   return json(response, 200, { allowed: true });
 }
 
+async function handleGmailConnection(request: IncomingMessage, response: ServerResponse) {
+  if (request.method !== "GET") return json(response, 405, { error: "Method not allowed." });
+  requireGtmAdmin(await requireUser(request));
+  return json(response, 200, { connection: await gmailConnectionStatus() });
+}
+
+async function handleGmailOAuthStart(request: IncomingMessage, response: ServerResponse) {
+  if (request.method !== "POST") return json(response, 405, { error: "Method not allowed." });
+  const user = requireGtmAdmin(await requireUser(request));
+  return json(response, 200, await startGmailOAuthConnection(user));
+}
+
+async function handleGmailOAuthCallback(response: ServerResponse, url: URL) {
+  try {
+    await completeGmailOAuthConnection({ state: String(url.searchParams.get("state") || ""), code: String(url.searchParams.get("code") || ""), error: String(url.searchParams.get("error") || "") });
+    response.statusCode = 303;
+    response.setHeader("Location", "/gtm/gmail?status=connected");
+    response.end();
+  } catch (error) {
+    const message = error instanceof HttpError ? error.message : "Gmail connection could not be completed.";
+    response.statusCode = 303;
+    response.setHeader("Location", `/gtm/gmail?status=error&message=${encodeURIComponent(message)}`);
+    response.end();
+  }
+}
+
+async function handleGmailVerify(request: IncomingMessage, response: ServerResponse) {
+  if (request.method !== "POST") return json(response, 405, { error: "Method not allowed." });
+  requireGtmAdmin(await requireUser(request));
+  return json(response, 200, { connection: await verifyGmailConnection() });
+}
+
+async function handleGmailManualSuppression(request: IncomingMessage, response: ServerResponse) {
+  if (request.method !== "POST") return json(response, 405, { error: "Method not allowed." });
+  requireGtmAdmin(await requireUser(request));
+  const input = await readJson(request) as { email?: unknown; organizationDomain?: unknown; organizationWide?: unknown; reason?: unknown };
+  const reason = String(input.reason || "");
+  if (!(["unsubscribe", "opt_out", "do_not_contact", "complaint", "hard_bounce"] as string[]).includes(reason)) return json(response, 400, { error: "A valid suppression reason is required." });
+  return json(response, 200, { suppression: await applyManualGmailSuppression({ email: String(input.email || ""), organizationDomain: String(input.organizationDomain || ""), organizationWide: input.organizationWide === true, reason: reason as "unsubscribe" | "opt_out" | "do_not_contact" | "complaint" | "hard_bounce" }) });
+}
+
+async function handleGmailUnsubscribe(request: IncomingMessage, response: ServerResponse, url: URL) {
+  if (request.method !== "POST") return json(response, 405, { error: "Method not allowed." });
+  const token = String(url.searchParams.get("token") || "");
+  return json(response, 200, await processGmailUnsubscribe(token));
+}
+
+function handleGmailUnsubscribePage(request: IncomingMessage, response: ServerResponse, url: URL) {
+  if (request.method !== "GET") return json(response, 405, { error: "Method not allowed." });
+  const token = String(url.searchParams.get("token") || "");
+  if (!/^unsub_[a-f0-9]{32}$/i.test(token)) return json(response, 400, { error: "Invalid unsubscribe link." });
+  response.statusCode = 200;
+  response.setHeader("Content-Type", "text/html; charset=utf-8");
+  response.setHeader("Cache-Control", "no-store");
+  response.end(`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="robots" content="noindex"><title>Unsubscribe | GrantDeskHQ</title></head><body><main><h1>Stop GrantDeskHQ outreach</h1><p>Confirm below to stop future outreach to this address. Opening this page alone does not change your preferences.</p><form method="post" action="/api/gtm/gmail/unsubscribe?token=${escapeGmailHtml(token)}"><button type="submit">Unsubscribe</button></form></main></body></html>`);
+}
+
+function escapeGmailHtml(value: string) {
+  return value.replace(/[&<>"\x27]/g, (character) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "\x27": "&#39;" })[character] || character);
+}
+
 async function handleFeedback(request: IncomingMessage, response: ServerResponse) {
   if (request.method !== "POST") return json(response, 405, { error: "Method not allowed." });
   const source = request.headers["x-forwarded-for"]?.toString().split(",", 1)[0].trim() || request.socket.remoteAddress || "unknown";
@@ -417,11 +487,11 @@ async function handleGtmOutreach(request: IncomingMessage, response: ServerRespo
 async function handleGtmOutreachReconcile(request: IncomingMessage, response: ServerResponse) {
   if (request.method !== "POST") return json(response, 405, { error: "Method not allowed." });
   await requireGtmScheduler(request);
-  const outreach = await reconcileGtmOutreachLedger(confirmedHumanOutreach);
-  const model = await readCanonicalGtmModel();
+  const [outreach, model, gmail] = await Promise.all([reconcileGtmOutreachLedger(confirmedHumanOutreach), readCanonicalGtmModel(), reconcileGmailReplies()]);
   return json(response, 200, {
     durable: true,
     outreach: summarizeOutreach(outreach),
+    gmail,
     canonical: {
       directReady: model.metrics.directReady,
       partnerReady: model.metrics.partnerReady,
@@ -751,7 +821,7 @@ async function handleControlledInstantlyBatch(request: IncomingMessage, response
     if (!gate) return false;
     return stagingEligibility(record, outreach, { ...config, directEnabled: true, partnerEnabled: true }).eligible;
   });
-  const suppressionChecks = await Promise.all(locallyEligible.map(async (record) => [record.id, await readGtmContactSuppression(record.email || "")] as const));
+  const suppressionChecks = await Promise.all(locallyEligible.map(async (record) => [record.id, await readGtmContactSuppression(record.email || "", record.organizationDomain)] as const));
   const suppressionByRecord = new Map(suppressionChecks);
   const eligible = await excludeProviderEnrolledCandidates(
     locallyEligible.filter((record) => suppressionByRecord.get(record.id)?.status === "CLEAR"),
@@ -1325,7 +1395,7 @@ async function handleAutomaticInstantlyDispatch(request: IncomingMessage, respon
   const canary = knownCanary || null;
   const canaryState = canary?.outcome === "SENT" ? "SENT" : canary?.outcome === "ACCEPTED" ? "ACCEPTED" : canary?.outcome === "FAILED" ? "FAILED" : "NONE";
   const localEligible = model.records.filter((record) => record.segment === segment && record.state === "READY_TO_SEND" && Boolean(record.email && record.contact) && !record.priorContact && record.suppressionStatus === "CLEAR" && stagingEligibility(record, outreach, config).eligible);
-  const suppression = await Promise.all(localEligible.map(async (record) => [record.id, await readGtmContactSuppression(record.email || "")] as const));
+  const suppression = await Promise.all(localEligible.map(async (record) => [record.id, await readGtmContactSuppression(record.email || "", record.organizationDomain)] as const));
   const eligible = localEligible.filter((record) => new Map(suppression).get(record.id)?.status === "CLEAR" && !segmentRecords.some((existing) => existing.email.toLowerCase() === String(record.email).toLowerCase()));
   const expectedSender = campaign ? campaignSenderAddresses(campaign)[0] || "" : "";
   const campaignStatus = Number(campaignSummary?.status);
