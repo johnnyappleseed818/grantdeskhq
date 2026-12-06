@@ -242,8 +242,10 @@ export async function applyManualGmailSuppression(input: { email: string; organi
     await recordGtmOrganizationSuppression(domain, [input.reason], "gmail_manual_admin");
     return { scope: "ORGANIZATION", domain };
   }
-  await recordGtmContactSuppression(input.email, [input.reason], "gmail_manual_admin");
-  return { scope: "CONTACT", emailHash: hash(input.email.trim().toLowerCase()).slice(0, 16) };
+  const email = input.email.trim().toLowerCase();
+  if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) throw new HttpError(400, "A valid recipient email is required for contact suppression.");
+  await recordGtmContactSuppression(email, [input.reason], "gmail_manual_admin");
+  return { scope: "CONTACT", emailHash: hash(email).slice(0, 16) };
 }
 
 export function explicitOptOut(value: string) {
