@@ -29,6 +29,7 @@ const unsubscribeLifetimeMs = 365 * 24 * 60 * 60_000;
 export interface GmailOAuthConfiguration {
   clientId: string;
   clientSecret: string;
+  tokenEncryptionKey: string;
   redirectUri: string;
   configured: boolean;
   outboundEnabled: boolean;
@@ -69,9 +70,10 @@ export interface GmailReplyReconciliation {
 export function gmailOAuthConfiguration(env: NodeJS.ProcessEnv = process.env): GmailOAuthConfiguration {
   const clientId = String(env.GMAIL_OAUTH_CLIENT_ID || "").trim();
   const clientSecret = String(env.GMAIL_OAUTH_CLIENT_SECRET || "").trim();
+  const tokenEncryptionKey = String(env.GMAIL_TOKEN_ENCRYPTION_KEY || "").trim();
   const configuredRedirect = String(env.GMAIL_OAUTH_REDIRECT_URI || GMAIL_OAUTH_REDIRECT_URI).trim();
   const redirectUri = configuredRedirect === GMAIL_OAUTH_REDIRECT_URI ? configuredRedirect : "";
-  return { clientId, clientSecret, redirectUri, configured: Boolean(clientId && clientSecret && redirectUri), outboundEnabled: String(env.GMAIL_OUTBOUND_ENABLED || "").trim().toLowerCase() === "true" };
+  return { clientId, clientSecret, tokenEncryptionKey, redirectUri, configured: Boolean(clientId && clientSecret && tokenEncryptionKey && redirectUri), outboundEnabled: String(env.GMAIL_OUTBOUND_ENABLED || "").trim().toLowerCase() === "true" };
 }
 
 export function buildGmailAuthorizationUrl(state: string, configuration: GmailOAuthConfiguration = gmailOAuthConfiguration()) {
@@ -118,7 +120,7 @@ export async function completeGmailOAuthConnection(input: { state: string; code:
   if (!accessToken) throw new HttpError(502, "Gmail OAuth did not return an access token.");
   if (!refreshToken) throw new HttpError(409, "Gmail OAuth did not return a refresh token. Revoke the prior GrantDeskHQ consent and authorize again.");
   const identity = await validateGmailSenderIdentity(accessToken);
-  const encrypted = encryptSecret(refreshToken, configuration.clientSecret);
+  const encrypted = encryptSecret(refreshToken, configuration.tokenEncryptionKey);
   const now = new Date().toISOString();
   const record: GmailConnectionRecord = {
     connectionVersion: "gmail-oauth-v1", connectedAt: now, updatedAt: now, authorizedBy: state.adminEmail,
@@ -219,7 +221,7 @@ export async function createGmailUnsubscribeUrl(email: string, organizationDomai
   const configuration = gmailOAuthConfiguration(env);
   if (!configuration.configured) throw new HttpError(503, "Gmail OAuth is not configured.");
   const tokenId = `unsub_${randomUUID().replaceAll("-", "")}`;
-  const encrypted = encryptSecret(email.trim().toLowerCase(), configuration.clientSecret);
+  const encrypted = encryptSecret(email.trim().toLowerCase(), configuration.tokenEncryptionKey);
   await saveGmailUnsubscribeToken({ tokenId, createdAt: new Date().toISOString(), expiresAt: new Date(Date.now() + unsubscribeLifetimeMs).toISOString(), emailCiphertext: encrypted.ciphertext, emailIv: encrypted.iv, emailTag: encrypted.tag, organizationDomain: normalizeOrganizationDomain(organizationDomain) });
   return `${safePublicOrigin(publicOrigin)}/unsubscribe?token=${encodeURIComponent(tokenId)}`;
 }
@@ -230,7 +232,7 @@ export async function processGmailUnsubscribe(tokenId: string, env: NodeJS.Proce
   if (!configuration.configured) throw new HttpError(503, "Unsubscribe processing is temporarily unavailable.");
   const token = await readGmailUnsubscribeToken(tokenId);
   if (!token) throw new HttpError(410, "This unsubscribe link is invalid or expired.");
-  const email = decryptSecret({ ciphertext: token.emailCiphertext, iv: token.emailIv, tag: token.emailTag }, configuration.clientSecret);
+  const email = decryptSecret({ ciphertext: token.emailCiphertext, iv: token.emailIv, tag: token.emailTag }, configuration.tokenEncryptionKey);
   await recordGtmContactSuppression(email, ["unsubscribe"], "gmail_one_click_unsubscribe");
   return { unsubscribed: true };
 }
@@ -284,7 +286,7 @@ async function requireGmailConnection(env: NodeJS.ProcessEnv) {
 
 async function gmailAccessToken(connection: GmailConnectionRecord, env: NodeJS.ProcessEnv) {
   const configuration = gmailOAuthConfiguration(env);
-  const refreshToken = decryptSecret({ ciphertext: connection.refreshTokenCiphertext, iv: connection.refreshTokenIv, tag: connection.refreshTokenTag }, configuration.clientSecret);
+  const refreshToken = decryptSecret({ ciphertext: connection.refreshTokenCiphertext, iv: connection.refreshTokenIv, tag: connection.refreshTokenTag }, configuration.tokenEncryptionKey);
   const response = await fetch(googleTokenEndpoint, {
     method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" },
     body: new URLSearchParams({ client_id: configuration.clientId, client_secret: configuration.clientSecret, refresh_token: refreshToken, grant_type: "refresh_token" }), signal: AbortSignal.timeout(20_000)
@@ -314,17 +316,17 @@ function publicGmailConnectionStatus(record: GmailConnectionRecord, configuratio
   return { configured: configuration.configured, outboundEnabled: configuration.outboundEnabled, state: "CONNECTED", senderEmail: record.senderEmail, senderIdentity: record.senderIdentity, gmailAccountEmail: record.gmailAccountEmail, lastValidatedAt: record.lastValidatedAt };
 }
 
-function encryptSecret(value: string, clientSecret: string) {
-  const key = createHash("sha256").update(`grantdeskhq:gmail-oauth-refresh:v1:${clientSecret}`).digest();
+function encryptSecret(value: string, tokenEncryptionKey: string) {
+  const key = createHash("sha256").update(`grantdeskhq:gmail-token-storage:v1:${tokenEncryptionKey}`).digest();
   const iv = randomBytes(12);
   const cipher = createCipheriv("aes-256-gcm", key, iv);
   const ciphertext = Buffer.concat([cipher.update(value, "utf8"), cipher.final()]);
   return { ciphertext: ciphertext.toString("base64url"), iv: iv.toString("base64url"), tag: cipher.getAuthTag().toString("base64url") };
 }
 
-function decryptSecret(input: { ciphertext: string; iv: string; tag: string }, clientSecret: string) {
+function decryptSecret(input: { ciphertext: string; iv: string; tag: string }, tokenEncryptionKey: string) {
   try {
-    const key = createHash("sha256").update(`grantdeskhq:gmail-oauth-refresh:v1:${clientSecret}`).digest();
+    const key = createHash("sha256").update(`grantdeskhq:gmail-token-storage:v1:${tokenEncryptionKey}`).digest();
     const decipher = createDecipheriv("aes-256-gcm", key, Buffer.from(input.iv, "base64url"));
     decipher.setAuthTag(Buffer.from(input.tag, "base64url"));
     return Buffer.concat([decipher.update(Buffer.from(input.ciphertext, "base64url")), decipher.final()]).toString("utf8");

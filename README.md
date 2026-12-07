@@ -506,6 +506,18 @@ instances. Record the verified revision after each deployment and test
 `/api/health`, `/gtm`, `/readiness`, and the private API authorization gates.
 Domain mapping and DNS changes are deliberately separate release steps.
 
+### Gmail OAuth sender connection
+
+Create a Google OAuth 2.0 **Web application** client with the exact redirect
+URI `https://grantdeskhq.com/api/gtm/gmail/oauth/callback`. From a private,
+interactive terminal, run `./scripts/configure-gmail-oauth.sh`. It enables the
+Gmail API, stores the client secret and a separate token-encryption key only in
+Secret Manager, grants only the runtime service account access to those two
+secrets, and creates a zero-traffic Cloud Run configuration candidate with
+outbound disabled. It never accepts or prints a secret on the command line.
+After the candidate passes the normal release gate and is promoted, the
+authorized owner connects `eli.katz@grantdeskhq.com` at `/gtm/gmail`.
+
 The `grantdeskhq-daily-social-scan` Cloud Scheduler job runs at 08:00 on
 weekdays in `America/Detroit` (12:00 UTC while Eastern Daylight Time applies),
 before the 08:15 Drive import and the validation/enrichment jobs.

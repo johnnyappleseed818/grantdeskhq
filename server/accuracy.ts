@@ -1,6 +1,7 @@
 import type { CompilationRequest, CompilationResult, CompiledRequirement, CompilerFile, SourceReference, ValidationFinding } from "../src/types/prototype.ts";
 import { buildFinancialAnalysis, findBudgetCategoryFromLedgerSignals, findExactBudgetCategory, isMappingIncludedInFinancialAnalysis, parseReportingPeriod, type FinancialLedgerRow } from "./financialControls.ts";
 import { extractDocxParagraphs } from "./programSourceNormalization.ts";
+import type { ApprovedBudgetLine } from "./sourceNormalization.ts";
 
 interface WorkflowFacts {
   programMetrics?: Array<{ label: string; target: number; actual: number }>;
@@ -8,9 +9,9 @@ interface WorkflowFacts {
   knownFinancialAmounts?: number[];
 }
 
-export function applyDeterministicAccuracyChecks(request: CompilationRequest, result: CompilationResult, ledgerOverride?: FinancialLedgerRow[]): CompilationResult {
+export function applyDeterministicAccuracyChecks(request: CompilationRequest, result: CompilationResult, ledgerOverride?: FinancialLedgerRow[], approvedBudgetLines: ApprovedBudgetLine[] = []): CompilationResult {
   const ledger = ledgerOverride ?? parseLedger(request);
-  const financialRequirements = [...result.requirements, ...deterministicAwardFinancialRequirements(request)];
+  const financialRequirements = [...result.requirements, ...deterministicAwardFinancialRequirements(request, approvedBudgetLines)];
   const hasLedgerFile = request.files.some((item) => item.role === "ledgerExport");
   const deterministicFindings: ValidationFinding[] = [];
   const seen = new Set<string>();
@@ -375,8 +376,19 @@ function mappingCompliance(rationale: string): NonNullable<CompilationResult["ma
   return "clear";
 }
 
-function deterministicAwardFinancialRequirements(request: CompilationRequest): CompiledRequirement[] {
+function deterministicAwardFinancialRequirements(request: CompilationRequest, approvedBudgetLines: ApprovedBudgetLine[] = []): CompiledRequirement[] {
   const derived: CompiledRequirement[] = [];
+  for (const line of approvedBudgetLines) {
+    const amount = line.amount.toLocaleString("en-US", { maximumFractionDigits: 2 });
+    const excerpt = `${line.category} — $${amount}`;
+    derived.push({
+      id: `SOURCE-FIN-budget-${line.category.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 80)}`,
+      requirement: excerpt,
+      source: { sourceName: line.sourceName, locator: line.locator, excerpt },
+      confidence: 1,
+      status: "verified"
+    });
+  }
   for (const file of request.files.filter((item) => item.role === "awardAgreement" || item.role === "approvedBudget")) {
     const paragraphs = sourceParagraphs(file);
     if (!paragraphs.length) continue;

@@ -1,4 +1,4 @@
-import { readSheet } from "read-excel-file/node";
+import readExcelFile, { readSheet } from "read-excel-file/node";
 import { detectRoleFromHeaders } from "../src/lib/fileRoleDetection.ts";
 import type { CompilationRequest, CompilerFile } from "../src/types/prototype.ts";
 import type { FinancialLedgerRow } from "./financialControls.ts";
@@ -8,7 +8,17 @@ type Cell = string | number | boolean | Date | null;
 export interface NormalizedCompilationSources {
   request: CompilationRequest;
   ledgerRows: FinancialLedgerRow[];
+  approvedBudgetLines: ApprovedBudgetLine[];
   correctedLedgerRole: boolean;
+}
+
+/** Source-backed lines from an approved budget workbook. These remain tied to
+ * the uploaded file and are used only by deterministic financial controls. */
+export interface ApprovedBudgetLine {
+  sourceName: string;
+  locator: string;
+  category: string;
+  amount: number;
 }
 
 export async function normalizeCompilationSources(request: CompilationRequest): Promise<NormalizedCompilationSources> {
@@ -28,8 +38,35 @@ export async function normalizeCompilationSources(request: CompilationRequest): 
   return {
     request: normalizedRequest,
     ledgerRows: ledgerFile ? ledgerRows(await tabularRows(ledgerFile)) : [],
+    approvedBudgetLines: await approvedBudgetLines(files),
     correctedLedgerRole
   };
+}
+
+async function approvedBudgetLines(files: CompilerFile[]): Promise<ApprovedBudgetLine[]> {
+  const lines: ApprovedBudgetLine[] = [];
+  for (const file of files.filter((item) => item.role === "approvedBudget" && isTabular(item))) {
+    const sheets = await workbookSheets(file);
+    for (const { name, rows } of sheets) {
+      const headerIndex = rows.findIndex((row) => {
+        const values = row.map(cellText).map((value) => value.trim().toLowerCase());
+        return values.some((value) => /^(?:budget )?category$/.test(value))
+          && values.some((value) => /^approved (?:annual )?(?:budget|amount)$/.test(value));
+      });
+      if (headerIndex < 0) continue;
+      const header = rows[headerIndex].map(cellText).map((value) => value.trim().toLowerCase());
+      const categoryColumn = header.findIndex((value) => /^(?:budget )?category$/.test(value));
+      const amountColumn = header.findIndex((value) => /^approved (?:annual )?(?:budget|amount)$/.test(value));
+      if (categoryColumn < 0 || amountColumn < 0) continue;
+      for (let index = headerIndex + 1; index < rows.length; index += 1) {
+        const category = cellText(rows[index][categoryColumn]).trim();
+        const amount = amountValue(rows[index][amountColumn]);
+        if (!category || !Number.isFinite(amount) || /^total$/i.test(category)) continue;
+        lines.push({ sourceName: file.name, locator: `${name || "Workbook"} row ${index + 1}`, category, amount });
+      }
+    }
+  }
+  return [...new Map(lines.map((line) => [`${line.sourceName}\u0000${line.category.toLowerCase()}`, line])).values()];
 }
 
 function isTabular(file: CompilerFile) {
@@ -46,6 +83,24 @@ async function tabularRows(file: CompilerFile): Promise<Cell[][]> {
     catch { return []; }
   }
   return buffer.toString("utf8").split(/\r?\n/).filter((line) => line.trim() && !line.startsWith("#")).map(csvRow);
+}
+
+async function workbookSheets(file: CompilerFile): Promise<Array<{ name: string; rows: Cell[][] }>> {
+  const encoded = file.data.split(",", 2)[1];
+  if (!encoded) return [];
+  const buffer = Buffer.from(encoded, "base64");
+  if (file.name.toLowerCase().endsWith(".xlsx") || file.mimeType.includes("spreadsheetml")) {
+    try {
+      const sheets = await readExcelFile(buffer) as Array<{ name?: unknown; rows?: unknown; data?: unknown; sheet?: unknown }>;
+      return sheets.map((sheet) => ({
+        name: typeof (sheet.name ?? sheet.sheet) === "string" ? String(sheet.name ?? sheet.sheet) : "Workbook",
+        rows: (Array.isArray(sheet.rows) ? sheet.rows : Array.isArray(sheet.data) ? sheet.data : []) as Cell[][]
+      }));
+    } catch {
+      return [];
+    }
+  }
+  return [{ name: "Delimited text", rows: await tabularRows(file) }];
 }
 
 function detectTabularRole(rows: Cell[][]) {

@@ -15,7 +15,8 @@ import { recordGtmContactSuppression, recordGtmOrganizationSuppression } from ".
 
 const env = {
   GMAIL_OAUTH_CLIENT_ID: "test-client-id.apps.googleusercontent.com",
-  GMAIL_OAUTH_CLIENT_SECRET: "test-client-secret"
+  GMAIL_OAUTH_CLIENT_SECRET: "test-client-secret",
+  GMAIL_TOKEN_ENCRYPTION_KEY: "test-token-encryption-key"
 };
 
 describe("Gmail OAuth connection safeguards", () => {
@@ -73,5 +74,6 @@ describe("Gmail OAuth connection safeguards", () => {
 
   it("does not claim a missing OAuth client is a connected mailbox", async () => {
     await expect(gmailConnectionStatus({})).resolves.toMatchObject({ state: "OAUTH_CLIENT_NOT_CONFIGURED", configured: false, outboundEnabled: false });
+    await expect(gmailConnectionStatus({ GMAIL_OAUTH_CLIENT_ID: env.GMAIL_OAUTH_CLIENT_ID, GMAIL_OAUTH_CLIENT_SECRET: env.GMAIL_OAUTH_CLIENT_SECRET })).resolves.toMatchObject({ state: "OAUTH_CLIENT_NOT_CONFIGURED", configured: false });
   });
 });
