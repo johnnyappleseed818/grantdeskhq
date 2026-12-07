@@ -1129,7 +1129,15 @@ export async function listGtmScannerImportReceipts(limit = 2_500): Promise<GtmSc
   const seenPageTokens = new Set<string>();
   let pageToken = "";
   do {
-    const query = new URLSearchParams({ pageSize: String(Math.min(100, maximum - receipts.length)) });
+    // Firestore's document-list default is document-name order. New immutable
+    // scanner receipts can therefore fall outside the bounded reporting window
+    // even though the import committed successfully. Read newest first so the
+    // projection reflects the latest durable processing result without replaying
+    // the source batch.
+    const query = new URLSearchParams({
+      pageSize: String(Math.min(100, maximum - receipts.length)),
+      orderBy: "processedAt desc"
+    });
     if (pageToken) query.set("pageToken", pageToken);
     const response = await authorizedFetch(`${firestoreBase}/gtm/scanner-imports/records?${query}`, await gcpToken());
     if (response.status === 404) return receipts;
