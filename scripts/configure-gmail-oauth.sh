@@ -69,9 +69,12 @@ done
 
 # --no-traffic preserves the current serving revision. The resulting revision
 # is a configuration candidate and must pass the normal release gate before
-# promotion. Outbound remains explicitly disabled.
+# promotion. Outbound remains explicitly disabled. Instantly is retired: its
+# credential binding is removed here, while Firestore history and suppressions
+# remain untouched for reconciliation and duplicate prevention.
 gcloud run services update "$SERVICE" --project="$PROJECT" --region="$REGION" --no-traffic \
   --update-env-vars="GMAIL_OAUTH_CLIENT_ID=$client_id,GMAIL_OAUTH_REDIRECT_URI=$REDIRECT_URI,GMAIL_OUTBOUND_ENABLED=false" \
+  --remove-secrets="INSTANTLY_API_KEY" \
   --update-secrets="GMAIL_OAUTH_CLIENT_SECRET=$CLIENT_SECRET_NAME:latest,GMAIL_TOKEN_ENCRYPTION_KEY=$TOKEN_KEY_SECRET_NAME:latest" >/dev/null
 
 revision="$(gcloud run services describe "$SERVICE" --project="$PROJECT" --region="$REGION" --format="value(status.latestReadyRevisionName)")"
