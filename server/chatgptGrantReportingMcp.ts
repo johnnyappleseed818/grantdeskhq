@@ -212,7 +212,7 @@ async function createReportFromDocumentText(user: AuthenticatedUser, input: Docu
   await beginFreeFirstAward(user, request.requestId!, await readBillingAttribution(user));
   const normalized = await normalizeCompilationSources(request);
   const cached = await readCompilationAnalysisCache(normalized.request);
-  const result = cached || await finalizeCompilationAnalysisCache(normalized.request, await compileGrantReport(normalized.request, normalized.ledgerRows));
+  const result = cached || await finalizeCompilationAnalysisCache(normalized.request, await compileGrantReport(normalized.request, normalized.ledgerRows, normalized.approvedBudgetLines));
   const saved = await saveCompilation(user, normalized.request, result);
   return { reportId: saved.reportId, report: saved.report, idempotentReplay: false, sourceFiles: saved.sources, next: "Use the analysis, budget-versus-actual, missing-input, and draft tools with this report ID." };
 }

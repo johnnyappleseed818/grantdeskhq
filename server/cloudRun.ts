@@ -262,7 +262,7 @@ async function handleCompiler(request: IncomingMessage, response: ServerResponse
     const cached = await readCompilationAnalysisCache(normalized.request);
     const result = cached || await finalizeCompilationAnalysisCache(
       normalized.request,
-      await compileGrantReport(normalized.request, normalized.ledgerRows)
+      await compileGrantReport(normalized.request, normalized.ledgerRows, normalized.approvedBudgetLines)
     );
     return json(response, 200, await saveCompilation(user, normalized.request, result));
   } catch (error) {

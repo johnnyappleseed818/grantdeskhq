@@ -42,10 +42,10 @@ interface OpenAIResponse {
   usage?: { input_tokens?: number; output_tokens?: number; total_tokens?: number };
 }
 
-export async function compileGrantReport(request: CompilationRequest, preparedLedgerRows?: FinancialLedgerRow[]): Promise<CompilationResult> {
+export async function compileGrantReport(request: CompilationRequest, preparedLedgerRows?: FinancialLedgerRow[], preparedBudgetLines: import("./sourceNormalization.ts").ApprovedBudgetLine[] = []): Promise<CompilationResult> {
   const analysisStartedAt = Date.now();
   const parserStartedAt = Date.now();
-  const normalizedSources = preparedLedgerRows ? { request, ledgerRows: preparedLedgerRows } : await normalizeCompilationSources(request);
+  const normalizedSources = preparedLedgerRows ? { request, ledgerRows: preparedLedgerRows, approvedBudgetLines: preparedBudgetLines } : await normalizeCompilationSources(request);
   const parserDurationMs = Date.now() - parserStartedAt;
   request = normalizedSources.request;
   const apiKey = process.env.OPENAI_API_KEY;
@@ -197,7 +197,7 @@ export async function compileGrantReport(request: CompilationRequest, preparedLe
   };
   const deterministic = applyDeterministicProgramSourceFacts(
     request,
-    applyDeterministicAccuracyChecks(request, normalizeExplicitRequirementStatuses(result), normalizedSources.ledgerRows)
+    applyDeterministicAccuracyChecks(request, normalizeExplicitRequirementStatuses(result), normalizedSources.ledgerRows, normalizedSources.approvedBudgetLines)
   );
   const canonical = applyWorkflowState(request, canonicalizeCompilationState(request, {
     ...deterministic,
