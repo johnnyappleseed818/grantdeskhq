@@ -808,15 +808,17 @@ export async function importGtmChannelSeeds(seeds: readonly ChannelSeedRecord[])
   return { imported, duplicate, upgraded, total: seeds.length };
 }
 
+export const GTM_HISTORICAL_PROJECTION_LIMIT = 10_000;
+
 /**
  * Lists the complete bounded channel-seed collection. Firestore limits a
  * collection page to 100 documents; treating that page as the full queue
  * silently stranded later scanner/discovery rows from validation, enrichment,
  * and canonical projection once the queue crossed 100 records.
  */
-export async function listGtmChannelSeeds(limit = 2_500): Promise<ChannelSeedRecord[]> {
+export async function listGtmChannelSeeds(limit = GTM_HISTORICAL_PROJECTION_LIMIT): Promise<ChannelSeedRecord[]> {
   const accessToken = await gcpToken();
-  const maximum = Math.max(1, Math.min(Math.floor(limit), 2_500));
+  const maximum = Math.max(1, Math.min(Math.floor(limit), GTM_HISTORICAL_PROJECTION_LIMIT));
   const seeds: ChannelSeedRecord[] = [];
   const seenPageTokens = new Set<string>();
   let pageToken = "";
@@ -1123,8 +1125,8 @@ export async function readGtmScannerImportReceipt(id: string): Promise<GtmScanne
 
 /** Authenticated reporting projection of immutable scanner receipts. It returns
  * processing facts only; lead/contact records remain in their canonical store. */
-export async function listGtmScannerImportReceipts(limit = 2_500): Promise<GtmScannerImportReceipt[]> {
-  const maximum = Math.max(1, Math.min(Math.floor(limit), 2_500));
+export async function listGtmScannerImportReceipts(limit = GTM_HISTORICAL_PROJECTION_LIMIT): Promise<GtmScannerImportReceipt[]> {
+  const maximum = Math.max(1, Math.min(Math.floor(limit), GTM_HISTORICAL_PROJECTION_LIMIT));
   const receipts: GtmScannerImportReceipt[] = [];
   const seenPageTokens = new Set<string>();
   let pageToken = "";
