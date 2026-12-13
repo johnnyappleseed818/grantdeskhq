@@ -29,21 +29,21 @@ describe("official published contact routing", () => {
     vi.clearAllMocks();
     persistence.listGtmChannelSeeds.mockResolvedValue([publicContactSeed]);
     persistence.listGtmScannerRecoveryCohorts.mockResolvedValue([]);
-    verifier.verify.mockResolvedValue({ segment: "DIRECT", selected: 1, previewCount: null, submitted: 0, resourceId: null, providerStatus: "INSTANTLY_EMAIL_VERIFICATION", blocked: null, pendingVerification: 1, noPublishedContact: 0 });
+    verifier.verify.mockResolvedValue({ segment: "DIRECT", selected: 1, previewCount: null, submitted: 0, resourceId: null, providerStatus: "OFFICIAL_PUBLISHED_CONTACT", blocked: null, pendingVerification: 1, noPublishedContact: 0 });
   });
 
-  it("routes a published role-fit address to verification before any SuperSearch preflight", async () => {
-    await expect(enrichChannelSeedsWithInstantly("DIRECT", {})).resolves.toMatchObject({ providerStatus: "INSTANTLY_EMAIL_VERIFICATION", selected: 1 });
+  it("routes a published role-fit address to no-cost evidence retention before any paid preflight", async () => {
+    await expect(enrichChannelSeedsWithInstantly("DIRECT", {})).resolves.toMatchObject({ providerStatus: "OFFICIAL_PUBLISHED_CONTACT", selected: 1 });
     expect(verifier.verify).toHaveBeenCalledWith("DIRECT", [publicContactSeed], {});
   });
 
-  it("scopes a capped recovery to its canonical record and never falls through to SuperSearch", async () => {
+  it("scopes a capped recovery to its canonical record and never falls through to paid discovery", async () => {
     persistence.listGtmChannelSeeds.mockResolvedValue([publicContactSeed, secondPublicContactSeed]);
-    await expect(enrichChannelSeedsWithInstantly("DIRECT", {}, { onlyCanonicalRecordId: secondPublicContactSeed.id, verificationCreditCap: 0.25 })).resolves.toMatchObject({ providerStatus: "INSTANTLY_EMAIL_VERIFICATION", selected: 1 });
+    await expect(enrichChannelSeedsWithInstantly("DIRECT", {}, { onlyCanonicalRecordId: secondPublicContactSeed.id, verificationCreditCap: 0.25 })).resolves.toMatchObject({ providerStatus: "OFFICIAL_PUBLISHED_CONTACT", selected: 1 });
     expect(verifier.verify).toHaveBeenCalledWith("DIRECT", [secondPublicContactSeed], {}, { creditCap: 0.25 });
   });
 
-  it("does not use SuperSearch when the scoped record lacks an audited public contact", async () => {
+  it("does not use paid discovery when the scoped record lacks an audited public contact", async () => {
     persistence.listGtmChannelSeeds.mockResolvedValue([{ ...publicContactSeed, scannerValidatedContact: null }]);
     await expect(enrichChannelSeedsWithInstantly("DIRECT", {}, { onlyCanonicalRecordId: publicContactSeed.id, verificationCreditCap: 0.25 })).resolves.toMatchObject({ blocked: "NO_SCOPED_OFFICIAL_PUBLISHED_CONTACT", submitted: 0 });
     expect(verifier.verify).not.toHaveBeenCalled();

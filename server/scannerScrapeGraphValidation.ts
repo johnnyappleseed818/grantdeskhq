@@ -14,8 +14,12 @@ export type ScannerSourceValidationOptions = { onlyCanonicalRecordIds?: readonly
  * caller choice still wins so scoped recovery remains deterministic.
  */
 export function scannerPaidFallbackAllowed(env: NodeJS.ProcessEnv = process.env, options: ScannerSourceValidationOptions = {}) {
-  if (options.allowPaidFallback !== undefined) return options.allowPaidFallback;
-  return env.GTM_SCANNER_PUBLIC_SOURCE_ONLY !== "true";
+  void env;
+  void options;
+  // Production operates under a no-additional-spend policy. The public parser
+  // may qualify an organization, but an unavailable paid extractor is never a
+  // reason to submit a request, reserve credits, or stall later records.
+  return false;
 }
 // Accept conventional compound staff/contact routes (for example
 // `/about/staff-and-board-of-directors`) without matching unrelated words
@@ -55,7 +59,7 @@ export async function validateScannerSourceSeedsWithScrapeGraph(env: NodeJS.Proc
   const configuration = scrapeGraphRuntimeConfiguration(env);
   const result = {
     selected: candidates.length, independentOfficialEvidenceCandidates: candidates.filter((seed) => independentOfficialSourceCandidates(seed).length > 0).length, validated: 0, deferred: 0, rejected: 0, remediated: 0,
-    provider: "public_source+official_domain; scrapegraphai_fallback", blocked: null as string | null,
+    provider: "public_source+official_domain", blocked: null as string | null,
     scrapeGraph: { configured: Boolean(configuration.enabled && configuration.apiKey), paidFallbackAllowed: allowPaidFallback, remainingCredits: null as number | null, creditsReserved: allSeeds.reduce((sum, seed) => sum + (seed.scrapeGraphEvidence?.creditsReserved || 0), 0), httpStatus: null as number | null, providerRequestId: null as string | null },
     outcomes: [] as Outcome[]
   };

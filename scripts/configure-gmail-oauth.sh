@@ -29,6 +29,10 @@ IFS= read -r client_id
 printf "Google OAuth client secret (input hidden): " >&2
 IFS= read -r -s client_secret
 printf "\n" >&2
+printf "Accurate business postal address for every outreach message: " >&2
+IFS= read -r postal_address
+printf "Approved Gmail first-touch limit per business day (1-500): " >&2
+IFS= read -r daily_limit
 
 if [[ ! "$client_id" =~ ^[0-9A-Za-z._-]+\.apps\.googleusercontent\.com$ ]]; then
   echo "The client ID does not have the expected Google Web OAuth format." >&2
@@ -36,6 +40,14 @@ if [[ ! "$client_id" =~ ^[0-9A-Za-z._-]+\.apps\.googleusercontent\.com$ ]]; then
 fi
 if [[ -z "$client_secret" ]]; then
   echo "A non-empty OAuth client secret is required." >&2
+  exit 2
+fi
+if [[ -z "${postal_address//[[:space:]]/}" ]]; then
+  echo "An accurate business postal address is required for compliant outreach." >&2
+  exit 2
+fi
+if [[ ! "$daily_limit" =~ ^[1-9][0-9]{0,2}$ ]] || (( daily_limit > 500 )); then
+  echo "The approved daily first-touch limit must be an integer from 1 through 500." >&2
   exit 2
 fi
 
@@ -73,8 +85,9 @@ done
 # credential binding is removed here, while Firestore history and suppressions
 # remain untouched for reconciliation and duplicate prevention.
 gcloud run services update "$SERVICE" --project="$PROJECT" --region="$REGION" --no-traffic \
-  --update-env-vars="GMAIL_OAUTH_CLIENT_ID=$client_id,GMAIL_OAUTH_REDIRECT_URI=$REDIRECT_URI,GMAIL_OUTBOUND_ENABLED=false" \
-  --remove-secrets="INSTANTLY_API_KEY" \
+  --update-env-vars="GMAIL_OAUTH_CLIENT_ID=$client_id,GMAIL_OAUTH_REDIRECT_URI=$REDIRECT_URI,GMAIL_OUTBOUND_ENABLED=false,GMAIL_BUSINESS_POSTAL_ADDRESS=$postal_address,GMAIL_DAILY_FIRST_TOUCH_LIMIT=$daily_limit" \
+  --remove-env-vars="INSTANTLY_INTEGRATION_ENABLED,INSTANTLY_OUTBOUND_ENABLED,INSTANTLY_OUTBOUND_EMAIL_ENABLED,INSTANTLY_AUTO_HANDOFF_ENABLED,INSTANTLY_DIRECT_ENABLED,INSTANTLY_PARTNER_ENABLED,INSTANTLY_DIRECT_CAMPAIGN_ID,INSTANTLY_PARTNER_CAMPAIGN_ID" \
+  --remove-secrets="INSTANTLY_API_KEY,HUNTER_API_KEY" \
   --update-secrets="GMAIL_OAUTH_CLIENT_SECRET=$CLIENT_SECRET_NAME:latest,GMAIL_TOKEN_ENCRYPTION_KEY=$TOKEN_KEY_SECRET_NAME:latest" >/dev/null
 
 revision="$(gcloud run services describe "$SERVICE" --project="$PROJECT" --region="$REGION" --format="value(status.latestReadyRevisionName)")"

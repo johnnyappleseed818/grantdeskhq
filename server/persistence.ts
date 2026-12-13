@@ -1673,7 +1673,7 @@ export interface GmailInboundReplyRecord {
   threadId: string;
   fromEmail: string;
   receivedAt: string;
-  classification: "OPT_OUT" | "ORGANIZATION_OPT_OUT" | "REPLY" | "AUTO_REPLY" | "UNCLASSIFIED";
+  classification: "OPT_OUT" | "ORGANIZATION_OPT_OUT" | "HARD_BOUNCE" | "REPLY" | "AUTO_REPLY" | "UNCLASSIFIED";
   status: "PROCESSED" | "RETRYABLE";
   source: "gmail";
   processedAt: string;
@@ -1694,10 +1694,11 @@ export interface GmailOutboundReservation {
   canonicalRecordId: string;
   emailHash: string;
   organizationDomainHash: string;
-  status: "RESERVED" | "ACCEPTED" | "AMBIGUOUS";
+  status: "RESERVED" | "ACCEPTED" | "AMBIGUOUS" | "CANCELLED" | "BOUNCED";
   createdAt: string;
   updatedAt: string;
   providerMessageId: string;
+  providerThreadId: string;
 }
 
 function gmailConnectionPath() { return "gtm/gmail/connection/current"; }
@@ -1706,6 +1707,11 @@ function gmailStateRedemptionPath(stateHash: string) { return `gtm/gmail/oauth-r
 function gmailInboundReplyPath(messageId: string) { return `gtm/gmail/inbound-replies/${safeDocumentId(messageId)}`; }
 function gmailUnsubscribeTokenPath(tokenId: string) { return `gtm/gmail/unsubscribe-tokens/${safeDocumentId(tokenId)}`; }
 function gmailOutboundReservationPath(idempotencyKey: string) { return `gtm/gmail/outbound-reservations/${safeDocumentId(createHash("sha256").update(idempotencyKey).digest("hex"))}`; }
+function gmailOutboundEmailIndexPath(emailHash: string) { return `gtm/gmail/outbound-email-index/${safeDocumentId(emailHash)}`; }
+
+/** A stable, non-reversible recipient reference shared by the Gmail sender,
+ * reconciliation worker, and durable first-touch uniqueness index. */
+export function gmailOutboundEmailHash(email: string) { return contactSuppressionDocumentId(email.trim().toLowerCase()); }
 
 export async function saveGmailOAuthState(record: GmailOAuthStateRecord) {
   const created = await writeDocumentIfAbsent(await gcpToken(), gmailStatePath(record.stateHash), {
@@ -1776,24 +1782,38 @@ export async function reserveGmailOutboundMessage(input: { idempotencyKey: strin
   const record: GmailOutboundReservation = {
     idempotencyKey: input.idempotencyKey,
     canonicalRecordId: input.canonicalRecordId,
-    emailHash: contactSuppressionDocumentId(email),
+    emailHash: gmailOutboundEmailHash(email),
     organizationDomainHash: normalizeSuppressionOrganizationDomain(input.organizationDomain) ? organizationSuppressionDocumentId(normalizeSuppressionOrganizationDomain(input.organizationDomain)) : "",
     status: "RESERVED",
     createdAt: now,
     updatedAt: now,
-    providerMessageId: ""
+    providerMessageId: "",
+    providerThreadId: ""
   };
-  const created = await writeDocumentIfAbsent(await gcpToken(), gmailOutboundReservationPath(input.idempotencyKey), { reservationJson: JSON.stringify(record), createdAt: now, status: record.status });
-  return { created, reservation: record };
+  const token = await gcpToken();
+  // This email-scoped index is the cross-import, cross-campaign, and
+  // cross-worker first-touch fence. A record-scoped idempotency key alone
+  // would permit a later canonical merge to send the same recipient twice.
+  const indexed = await writeDocumentIfAbsent(token, gmailOutboundEmailIndexPath(record.emailHash), {
+    emailHash: record.emailHash,
+    canonicalRecordId: record.canonicalRecordId,
+    reservationPath: gmailOutboundReservationPath(input.idempotencyKey),
+    createdAt: now,
+    status: record.status
+  });
+  if (!indexed) return { created: false, reservation: record };
+  const created = await writeDocumentIfAbsent(token, gmailOutboundReservationPath(input.idempotencyKey), { reservationJson: JSON.stringify(record), createdAt: now, status: record.status });
+  if (!created) throw new Error("Gmail outbound reservation already exists after the recipient was reserved.");
+  return { created: true, reservation: record };
 }
 
-export async function completeGmailOutboundMessage(idempotencyKey: string, providerMessageId: string) {
+export async function completeGmailOutboundMessage(idempotencyKey: string, providerMessageId: string, providerThreadId = "") {
   const path = gmailOutboundReservationPath(idempotencyKey);
   const response = await authorizedFetch(`${firestoreBase}/${path}`, await gcpToken());
   if (!response.ok) throw new Error(`Gmail outbound reservation could not be loaded (${response.status}).`);
   const fields = decodeFields(((await response.json()) as { fields?: Record<string, FirestoreValue> }).fields || {});
   const current = JSON.parse(String(fields.reservationJson || "")) as GmailOutboundReservation;
-  const completed: GmailOutboundReservation = { ...current, status: "ACCEPTED", providerMessageId: providerMessageId.slice(0, 256), updatedAt: new Date().toISOString() };
+  const completed: GmailOutboundReservation = { ...current, status: "ACCEPTED", providerMessageId: providerMessageId.slice(0, 256), providerThreadId: providerThreadId.slice(0, 256), updatedAt: new Date().toISOString() };
   await writeDocument(await gcpToken(), path, { reservationJson: JSON.stringify(completed), createdAt: completed.createdAt, status: completed.status }, "Gmail outbound reservation");
   return completed;
 }
@@ -1807,6 +1827,60 @@ export async function markGmailOutboundAmbiguous(idempotencyKey: string) {
   const ambiguous: GmailOutboundReservation = { ...current, status: "AMBIGUOUS", updatedAt: new Date().toISOString() };
   await writeDocument(await gcpToken(), path, { reservationJson: JSON.stringify(ambiguous), createdAt: ambiguous.createdAt, status: ambiguous.status }, "Gmail outbound reservation");
   return ambiguous;
+}
+
+export async function markGmailOutboundMessageBounced(idempotencyKey: string) {
+  const path = gmailOutboundReservationPath(idempotencyKey);
+  const response = await authorizedFetch(`${firestoreBase}/${path}`, await gcpToken());
+  if (!response.ok) throw new Error(`Gmail outbound reservation could not be loaded (${response.status}).`);
+  const fields = decodeFields(((await response.json()) as { fields?: Record<string, FirestoreValue> }).fields || {});
+  const current = JSON.parse(String(fields.reservationJson || "")) as GmailOutboundReservation;
+  if (current.status !== "ACCEPTED") return current;
+  const bounced: GmailOutboundReservation = { ...current, status: "BOUNCED", updatedAt: new Date().toISOString() };
+  await writeDocument(await gcpToken(), path, { reservationJson: JSON.stringify(bounced), createdAt: bounced.createdAt, status: bounced.status }, "Gmail outbound reservation");
+  return bounced;
+}
+
+export async function cancelGmailOutboundMessage(idempotencyKey: string) {
+  const path = gmailOutboundReservationPath(idempotencyKey);
+  const response = await authorizedFetch(`${firestoreBase}/${path}`, await gcpToken());
+  if (!response.ok) throw new Error(`Gmail outbound reservation could not be loaded (${response.status}).`);
+  const fields = decodeFields(((await response.json()) as { fields?: Record<string, FirestoreValue> }).fields || {});
+  const current = JSON.parse(String(fields.reservationJson || "")) as GmailOutboundReservation;
+  const cancelled: GmailOutboundReservation = { ...current, status: "CANCELLED", updatedAt: new Date().toISOString() };
+  await writeDocument(await gcpToken(), path, { reservationJson: JSON.stringify(cancelled), createdAt: cancelled.createdAt, status: cancelled.status }, "Gmail outbound reservation");
+  return cancelled;
+}
+
+/** Bounded complete pagination for Gmail sender reconciliation. Only opaque
+ * hashes and provider message/thread references are returned. */
+export async function listGmailOutboundReservations(limit = 2_500): Promise<GmailOutboundReservation[]> {
+  const token = await gcpToken();
+  const maximum = Math.max(1, Math.min(Math.floor(limit), 2_500));
+  const records: GmailOutboundReservation[] = [];
+  const seenPageTokens = new Set<string>();
+  let pageToken = "";
+  do {
+    const query = new URLSearchParams({ pageSize: String(Math.min(200, maximum - records.length)) });
+    if (pageToken) query.set("pageToken", pageToken);
+    const response = await authorizedFetch(`${firestoreBase}/gtm/gmail/outbound-reservations?${query}`, token);
+    if (response.status === 404) return records;
+    if (!response.ok) throw new Error(`Gmail outbound reservations could not be loaded (${response.status}).`);
+    const body = await response.json() as { documents?: Array<{ fields?: Record<string, FirestoreValue> }>; nextPageToken?: string };
+    for (const document of body.documents || []) {
+      if (records.length >= maximum) break;
+      try {
+        const record = JSON.parse(String(decodeFields(document.fields || {}).reservationJson || "")) as GmailOutboundReservation;
+        if (record?.idempotencyKey && record?.emailHash && record?.canonicalRecordId) records.push(record);
+      } catch { /* malformed historical records are fail-closed and ignored here */ }
+    }
+    const nextPageToken = String(body.nextPageToken || "");
+    if (!nextPageToken || records.length >= maximum) break;
+    if (seenPageTokens.has(nextPageToken)) throw new Error("Gmail outbound reservation pagination returned a repeated continuation token.");
+    seenPageTokens.add(nextPageToken);
+    pageToken = nextPageToken;
+  } while (records.length < maximum);
+  return records;
 }
 
 export type LifecycleEventName = "assessment_viewed" | "account_created" | "first_report_started" | "source_file_added" | "ready_to_generate" | "report_generation_started" | "report_generated" | "report_viewed" | "pricing_viewed" | "checkout_started" | "checkout_completed" | "subscription_started" | "payment_failed" | "nudge_sent" | "sales_assist_created";
