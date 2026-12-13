@@ -33,6 +33,7 @@ upsert "grantdeskhq-gmail-dispatch-partner" "*/15 9-16 * * 1-5" "/api/gtm/gmail/
 pause_if_present "grantdeskhq-instantly-reconciliation"
 pause_if_present "grantdeskhq-hunter-enrichment"
 pause_if_present "grantdeskhq-direct-controlled-dispatch"
+pause_if_present "grantdeskhq-partner-live-reconcile"
 pause_if_present "grantdeskhq-partner-live-reconciliation"
 for job in grantdeskhq-gmail-reconciliation grantdeskhq-gmail-dispatch-direct grantdeskhq-gmail-dispatch-partner; do
   gcloud scheduler jobs describe "${job}" --project="${project}" --location="${region}"
