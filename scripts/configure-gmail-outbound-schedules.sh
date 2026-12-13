@@ -10,11 +10,11 @@ if [[ -z "${origin}" ]]; then echo "GRANTDESK_GTM_ORIGIN is required." >&2; exit
 if [[ "${GRANTDESK_GTM_INFRA_CONFIRM:-}" != "${project}" ]]; then echo "Set GRANTDESK_GTM_INFRA_CONFIRM=${project}." >&2; exit 2; fi
 upsert() {
   local job="$1" schedule="$2" uri="$3" body="$4"
-  local common=(--project="${project}" --location="${region}" --schedule="${schedule}" --time-zone="America/Detroit" --uri="${origin%/}${uri}" --http-method=POST --headers="Content-Type=application/json,x-grantdesk-gtm-scheduler=1" --message-body="${body}" --oidc-service-account-email="${service_account}" --oidc-token-audience="${origin%/}" --attempt-deadline=10m --max-retry-attempts=1 --min-backoff=60s --max-backoff=300s)
+  local common=(--project="${project}" --location="${region}" --schedule="${schedule}" --time-zone="America/Detroit" --uri="${origin%/}${uri}" --http-method=POST --message-body="${body}" --oidc-service-account-email="${service_account}" --oidc-token-audience="${origin%/}" --attempt-deadline=10m --max-retry-attempts=1 --min-backoff=60s --max-backoff=300s)
   if gcloud scheduler jobs describe "${job}" --project="${project}" --location="${region}" >/dev/null 2>&1; then
-    gcloud scheduler jobs update http "${job}" "${common[@]}"
+    gcloud scheduler jobs update http "${job}" "${common[@]}" --update-headers="Content-Type=application/json,x-grantdesk-gtm-scheduler=1"
   else
-    gcloud scheduler jobs create http "${job}" "${common[@]}"
+    gcloud scheduler jobs create http "${job}" "${common[@]}" --headers="Content-Type=application/json,x-grantdesk-gtm-scheduler=1"
   fi
 }
 pause_if_present() {
