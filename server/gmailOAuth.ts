@@ -1,9 +1,13 @@
 import { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID } from "node:crypto";
 import { HttpError, type AuthenticatedUser } from "./auth.ts";
+import { readCanonicalGtmModel } from "./gtmCanonical.ts";
 import {
+  cancelGmailOutboundMessage,
   completeGmailOutboundMessage,
   consumeGmailOAuthState,
+  listGmailOutboundReservations,
   markGmailOutboundAmbiguous,
+  markGmailOutboundMessageBounced,
   readGmailConnection,
   readGmailInboundReply,
   readGmailUnsubscribeToken,
@@ -156,18 +160,27 @@ export async function sendGmailFirstTouch(input: GmailSendInput, env: NodeJS.Pro
   const suppression = await readGtmContactSuppression(input.recipientEmail, input.organizationDomain);
   if (suppression.status !== "CLEAR") throw new HttpError(409, suppression.status === "BLOCKED" ? "Recipient is suppressed." : "Recipient suppression status cannot be read safely.");
   const reservation = await reserveGmailOutboundMessage({ idempotencyKey: input.idempotencyKey, canonicalRecordId: input.canonicalRecordId, email: input.recipientEmail, organizationDomain: input.organizationDomain });
-  if (!reservation.created) throw new HttpError(409, "A Gmail send reservation already exists for this recipient and idempotency key; reconcile it before any retry.");
+  if (!reservation.created) throw new HttpError(409, "A Gmail send reservation already exists for this recipient; reconcile it before any retry.");
+  // A reply, one-click opt-out, or manual suppression can arrive after queue
+  // selection. Check again at the irreversible send boundary and leave a
+  // durable cancelled reservation rather than risking delivery.
+  const finalSuppression = await readGtmContactSuppression(input.recipientEmail, input.organizationDomain);
+  if (finalSuppression.status !== "CLEAR") {
+    await cancelGmailOutboundMessage(input.idempotencyKey);
+    throw new HttpError(409, finalSuppression.status === "BLOCKED" ? "Recipient became suppressed before Gmail submission." : "Recipient suppression status cannot be read safely before Gmail submission.");
+  }
   const connection = await requireGmailConnection(env);
   const unsubscribeUrl = await createGmailUnsubscribeUrl(input.recipientEmail, input.organizationDomain, input.publicOrigin, env);
   const raw = buildGmailRfc822({ ...input, unsubscribeUrl });
   try {
     const response = await gmailFetch("/messages/send", await gmailAccessToken(connection, env), { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ raw: Buffer.from(raw).toString("base64url") }) });
     if (!response.ok) throw new Error(`Gmail send failed (${response.status}).`);
-    const result = await response.json() as { id?: unknown };
+    const result = await response.json() as { id?: unknown; threadId?: unknown };
     const providerMessageId = string(result.id);
-    if (!providerMessageId) throw new Error("Gmail accepted a send without a message identifier.");
-    await completeGmailOutboundMessage(input.idempotencyKey, providerMessageId);
-    return { providerMessageId, acceptedAt: new Date().toISOString() };
+    const providerThreadId = string(result.threadId);
+    if (!providerMessageId || !providerThreadId) throw new Error("Gmail accepted a send without a message and thread identifier.");
+    await completeGmailOutboundMessage(input.idempotencyKey, providerMessageId, providerThreadId);
+    return { providerMessageId, providerThreadId, acceptedAt: new Date().toISOString() };
   } catch (error) {
     await markGmailOutboundAmbiguous(input.idempotencyKey);
     throw error;
@@ -183,10 +196,15 @@ export async function reconcileGmailReplies(env: NodeJS.ProcessEnv = process.env
     const list = await gmailFetch(`/messages?maxResults=100&q=${encodeURIComponent(`label:inbox newer_than:30d -from:${GMAIL_SENDER_ADDRESS}`)}`, accessToken);
     if (!list.ok) throw new Error(`Gmail inbox listing failed (${list.status}).`);
     const messages = (await list.json() as { messages?: Array<{ id?: unknown; threadId?: unknown }> }).messages || [];
+    const acceptedByThread = new Map((await listGmailOutboundReservations()).filter((reservation) => reservation.status === "ACCEPTED" && reservation.providerThreadId).map((reservation) => [reservation.providerThreadId, reservation] as const));
+    const canonicalById = new Map((await readCanonicalGtmModel()).records.map((record) => [record.id, record] as const));
     const result: GmailReplyReconciliation = { state: "RECONCILED", checked: messages.length, processed: 0, optedOut: 0, organizationOptedOut: 0, autoReplies: 0, error: null };
     for (const message of messages) {
       const messageId = string(message.id);
-      if (!messageId) continue;
+      const threadId = string(message.threadId);
+      // Inbox mail unrelated to a GrantDeskHQ first touch must never alter a
+      // prospect's lifecycle or suppression state.
+      if (!messageId || !threadId || !acceptedByThread.has(threadId)) continue;
       const existing = await readGmailInboundReply(messageId);
       if (existing?.status === "PROCESSED") continue;
       const response = await gmailFetch(`/messages/${encodeURIComponent(messageId)}?format=full`, accessToken);
@@ -194,7 +212,7 @@ export async function reconcileGmailReplies(env: NodeJS.ProcessEnv = process.env
       const parsed = parseGmailInboundMessage(await response.json() as GmailMessage, connection.senderEmail);
       if (!parsed) continue;
       const now = new Date().toISOString();
-      const classification = parsed.autoReply ? "AUTO_REPLY" : explicitOrganizationOptOut(parsed.body) ? "ORGANIZATION_OPT_OUT" : explicitOptOut(parsed.body) ? "OPT_OUT" : parsed.body ? "REPLY" : "UNCLASSIFIED";
+      const classification = parsed.hardBounce ? "HARD_BOUNCE" : parsed.autoReply ? "AUTO_REPLY" : explicitOrganizationOptOut(parsed.body) ? "ORGANIZATION_OPT_OUT" : explicitOptOut(parsed.body) ? "OPT_OUT" : parsed.body ? "REPLY" : "UNCLASSIFIED";
       try {
         if (classification === "ORGANIZATION_OPT_OUT") {
           const domain = organizationDomainFromEmail(parsed.fromEmail);
@@ -204,6 +222,18 @@ export async function reconcileGmailReplies(env: NodeJS.ProcessEnv = process.env
         } else if (classification === "OPT_OUT") {
           await recordGtmContactSuppression(parsed.fromEmail, ["unsubscribe"], "gmail_inbound_reply");
           result.optedOut += 1;
+        } else if (classification === "HARD_BOUNCE") {
+          // Bounce mail is sent by a provider mailbox, not the recipient. Use
+          // the accepted outbound thread to mark the opaque recipient fence.
+          const reservation = acceptedByThread.get(threadId);
+          if (reservation) {
+            await markGmailOutboundMessageBounced(reservation.idempotencyKey);
+            const recipient = canonicalById.get(reservation.canonicalRecordId);
+            if (recipient?.email) await recordGtmContactSuppression(recipient.email, ["hard_bounce"], "gmail_inbound_hard_bounce");
+          }
+        } else if (classification === "REPLY") {
+          // A human reply ends automated outreach even when it is not an opt-out.
+          await recordGtmContactSuppression(parsed.fromEmail, ["do_not_contact"], "gmail_human_reply_stop");
         } else if (classification === "AUTO_REPLY") result.autoReplies += 1;
         await saveGmailInboundReply({ messageId, threadId: string(message.threadId), fromEmail: parsed.fromEmail, receivedAt: parsed.receivedAt || now, classification, status: "PROCESSED", source: "gmail", processedAt: now });
         result.processed += 1;
@@ -354,8 +384,11 @@ function parseGmailInboundMessage(message: GmailMessage, senderEmail: string) {
   const fromEmail = emailFromHeader(headers.get("from") || "");
   if (!fromEmail || fromEmail === senderEmail.toLowerCase()) return null;
   const autoReply = /auto-(replied|submitted)|bulk|junk/i.test(headers.get("auto-submitted") || "") || /out of office|automatic reply/i.test(headers.get("subject") || "");
-  return { fromEmail, autoReply, body: extractFreshReplyText(decodeGmailBody(message.payload)), receivedAt: numericDate(message.internalDate) };
+  const hardBounce = isGmailHardBounce(fromEmail, headers.get("subject") || "");
+  return { fromEmail, autoReply, hardBounce, body: extractFreshReplyText(decodeGmailBody(message.payload)), receivedAt: numericDate(message.internalDate) };
 }
+
+export function isGmailHardBounce(fromEmail: string, subject: string) { return /(?:mailer-daemon|postmaster)@/i.test(fromEmail) || /(?:delivery status notification|undeliverable|delivery failed)/i.test(subject); }
 
 function decodeGmailBody(payload: GmailMessage["payload"]): string {
   if (!payload) return "";

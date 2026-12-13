@@ -58,6 +58,7 @@ import { listGtmScannerImportReceipts, listGtmScannerReceiptMirrorStatuses, save
 import { handleGrantReportingMcp } from "./chatgptGrantReportingMcp.ts";
 import { approveGrantReportingMcpAuthorization, exchangeGrantReportingMcpToken, grantReportingMcpAuthorizationMetadata, grantReportingMcpResourceMetadata, grantReportingMcpUserInfo, registerGrantReportingMcpClient } from "./chatgptGrantReportingOAuth.ts";
 import { applyManualGmailSuppression, completeGmailOAuthConnection, gmailConnectionStatus, processGmailUnsubscribe, reconcileGmailReplies, startGmailOAuthConnection, verifyGmailConnection } from "./gmailOAuth.ts";
+import { dispatchGmailFirstTouches } from "./gmailDispatch.ts";
 
 const port = Number(process.env.PORT || 8080);
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../dist");
@@ -171,6 +172,8 @@ createServer(async (request, response) => {
     if (url.pathname === "/api/gtm/gmail/verify") return await handleGmailVerify(request, response);
     if (url.pathname === "/api/gtm/gmail/suppression") return await handleGmailManualSuppression(request, response);
     if (url.pathname === "/api/gtm/gmail/unsubscribe") return await handleGmailUnsubscribe(request, response, url);
+    if (url.pathname === "/api/gtm/gmail/dispatch") return await handleAutomaticGmailDispatch(request, response);
+    if (url.pathname === "/api/gtm/gmail/reconcile") return await handleGmailReconcile(request, response);
     if (url.pathname === "/unsubscribe") return handleGmailUnsubscribePage(request, response, url);
     if (url.pathname === "/api/gtm/opportunities") return await handleGtmOpportunities(request, response);
     if (url.pathname === "/api/gtm/opportunity-clusters") return await handleGtmOpportunityClusters(request, response);
@@ -192,15 +195,18 @@ createServer(async (request, response) => {
     if (url.pathname === "/api/gtm/control-plane-queue") return await handleGtmControlPlaneQueue(request, response);
     if (url.pathname === "/api/gtm/overview") return await handleGtmOverview(request, response);
     if (url.pathname === "/api/gtm/canonical") return await handleGtmCanonical(request, response);
+    // Instantly is permanently retired. Preserve its Firestore history for
+    // suppression and audit, but do not expose any provider call or retry path.
+    if (url.pathname === "/api/gtm/instantly" || url.pathname.startsWith("/api/gtm/instantly/")) return retiredInstantlyEndpoint(response);
     if (url.pathname === "/api/gtm/instantly") return await handleGtmInstantly(request, response);
-    if (url.pathname === "/api/gtm/instantly/dispatch") return await handleAutomaticInstantlyDispatch(request, response);
+    if (url.pathname === "/api/gtm/instantly/dispatch") return retiredInstantlyEndpoint(response);
     if (url.pathname === "/api/gtm/instantly/capacity-configure") return await handleInstantlyCapacityConfigure(request, response);
     if (url.pathname === "/api/gtm/instantly/stage") return await handleGtmInstantlyStage(request, response);
     if (url.pathname === "/api/gtm/instantly/controlled-batch") return await handleControlledInstantlyBatch(request, response);
     if (url.pathname === "/api/gtm/instantly/incident-remediate") return await handleInstantlyIncidentRemediate(request, response);
     if (url.pathname === "/api/gtm/instantly/circuit-breaker/reset") return await handleOutboundCircuitReset(request, response);
     if (url.pathname === "/api/gtm/instantly/ambiguous-handoff-resolve") return await handleAmbiguousProviderOutcomeResolution(request, response);
-    if (url.pathname === "/api/gtm/instantly/reconcile") return await handleInstantlyReconcile(request, response);
+    if (url.pathname === "/api/gtm/instantly/reconcile") return retiredInstantlyEndpoint(response);
     if (url.pathname === "/api/gtm/instantly/ensure-lists") return await handleInstantlyEnsureLists(request, response);
     if (url.pathname === "/api/gtm/instantly/webhook") return await handleInstantlyWebhook(request, response);
     if (url.pathname === "/api/gtm/shadow-status") return await handleGtmShadowStatus(request, response);
@@ -501,6 +507,51 @@ async function handleGtmOutreachReconcile(request: IncomingMessage, response: Se
   });
 }
 
+/** Scheduler-owned Gmail initial-touch controller. It accepts no recipients,
+ * addresses, copy, or limits from callers; all choices come from canonical
+ * eligibility and deployed production configuration. */
+async function handleAutomaticGmailDispatch(request: IncomingMessage, response: ServerResponse) {
+  if (request.method !== "POST") return json(response, 405, { error: "Method not allowed." });
+  await requireGtmScheduler(request);
+  const input = await readJson(request) as { mode?: unknown; segment?: unknown };
+  if (input.mode !== "auto" || (input.segment !== "DIRECT" && input.segment !== "PARTNER")) {
+    return json(response, 400, { error: "Dispatch requires mode:auto and a valid segment." });
+  }
+  const result = await dispatchGmailFirstTouches(input.segment, process.env);
+  console.info(JSON.stringify({
+    event: "GTM_GMAIL_DISPATCH_DECISION",
+    segment: result.segment,
+    selected: result.selected,
+    accepted: result.accepted,
+    skippedExistingReservation: result.skippedExistingReservation,
+    skippedSuppressed: result.skippedSuppressed,
+    skippedPriorContact: result.skippedPriorContact,
+    failed: result.failed,
+    blocker: result.blocker,
+    replyReconciliation: result.replyReconciliation,
+    timestamp: result.observedAt
+  }));
+  return json(response, 200, result);
+}
+
+/** The Gmail inbox is reconciled independently of dispatch so explicit removal
+ * replies can cancel future automated outreach even when no record is READY. */
+async function handleGmailReconcile(request: IncomingMessage, response: ServerResponse) {
+  if (request.method !== "POST") return json(response, 405, { error: "Method not allowed." });
+  await requireGtmScheduler(request);
+  const result = await reconcileGmailReplies();
+  console.info(JSON.stringify({ event: "GTM_GMAIL_REPLY_RECONCILIATION", state: result.state, checked: result.checked, processed: result.processed, optedOut: result.optedOut, organizationOptedOut: result.organizationOptedOut, autoReplies: result.autoReplies, timestamp: new Date().toISOString() }));
+  return json(response, result.state === "FAILED" ? 503 : 200, result);
+}
+
+function retiredInstantlyEndpoint(response: ServerResponse) {
+  return json(response, 410, { error: "Instantly outbound is retired. Gmail is the only supported production outbound route." });
+}
+
+// Legacy handlers remain compiled only for historical audit tooling; no public or scheduler route invokes them.
+void handleAutomaticInstantlyDispatch;
+void handleInstantlyReconcile;
+
 function allowFeedbackAttempt(source: string) {
   const now = Date.now(); const attempts = (feedbackAttempts.get(source) || []).filter((at) => at >= now - 60 * 60 * 1000);
   if (attempts.length >= 5) return false;
@@ -567,8 +618,8 @@ async function handleGtmChannelSeedEnrich(request: IncomingMessage, response: Se
     return json(response, 400, { error: "Scoped verification requires one DIRECT canonicalRecordId and an exact 0.25 credit cap." });
   }
   const result = await enrichChannelSeedsWithInstantly(input.segment, process.env, scoped ? { onlyCanonicalRecordId: scopedRecordId!, verificationCreditCap: scopedCreditCap } : undefined);
-  const provider = result.providerStatus === "HUNTER_COMPLETED" ? "hunter" : result.providerStatus === "SCRAPEGRAPH_INSTANTLY_VERIFICATION" ? "scrapegraphai+instantly_email_verification" : result.providerStatus === "INSTANTLY_EMAIL_VERIFICATION" ? "official_public_source+instantly_email_verification" : "instantly_supersearch";
-  console.info(JSON.stringify({ event: "GTM_CHANNEL_SEED_ENRICHMENT", provider, segment: result.segment, selected: result.selected, previewCount: result.previewCount, verifiedContacts: provider === "hunter" || provider.startsWith("scrapegraphai") ? result.submitted : null, pendingVerification: "pendingVerification" in result ? result.pendingVerification : null, noPublishedContact: "noPublishedContact" in result ? result.noPublishedContact : null, submitted: result.submitted, resourceIdPresent: Boolean(result.resourceId), blocked: result.blocked, timestamp: new Date().toISOString() }));
+  const provider = result.providerStatus === "OFFICIAL_PUBLISHED_CONTACT" ? "official_public_source" : "public_source_validation";
+  console.info(JSON.stringify({ event: "GTM_CHANNEL_SEED_ENRICHMENT", provider, segment: result.segment, selected: result.selected, previewCount: result.previewCount, verifiedContacts: 0, pendingVerification: "pendingVerification" in result ? result.pendingVerification : null, noPublishedContact: "noPublishedContact" in result ? result.noPublishedContact : null, submitted: result.submitted, resourceIdPresent: false, blocked: result.blocked, timestamp: new Date().toISOString() }));
   return json(response, 200, result);
 }
 async function persistScannerReceiptMirrorStatuses(items: readonly ScannerDriveImportFileResult[]) {
@@ -670,10 +721,8 @@ async function handleGtmScannerDriveValidation(request: IncomingMessage, respons
   await requireGtmScheduler(request);
   const query = new URL(request.url || "/", "https://grantdeskhq.local").searchParams;
   const canonicalRecordId = String(query.get("canonicalRecordId") || "").trim();
-  const publicOnly = query.get("publicOnly") === "true";
   if (canonicalRecordId && !/^channel_seed_[a-f0-9]{24}$/.test(canonicalRecordId)) return json(response, 400, { error: "canonicalRecordId must be a canonical channel-seed identifier." });
-  if (publicOnly && !canonicalRecordId) return json(response, 400, { error: "publicOnly validation requires exactly one canonicalRecordId." });
-  const result = await validateScannerSourceSeedsWithScrapeGraph(process.env, { onlyCanonicalRecordIds: canonicalRecordId ? [canonicalRecordId] : undefined, allowPaidFallback: publicOnly ? false : undefined });
+  const result = await validateScannerSourceSeedsWithScrapeGraph(process.env, { onlyCanonicalRecordIds: canonicalRecordId ? [canonicalRecordId] : undefined, allowPaidFallback: false });
   console.info(JSON.stringify({ event: "GTM_SCANNER_SOURCE_VALIDATE", provider: result.provider, selected: result.selected, independentOfficialEvidenceCandidates: result.independentOfficialEvidenceCandidates, validated: result.validated, deferred: result.deferred, rejected: result.rejected, outcomes: result.outcomes, scrapeGraph: result.scrapeGraph, blocked: result.blocked, timestamp: new Date().toISOString() }));
   return json(response, 200, { lifecycle: "EVIDENCE_VALIDATION", providerCalls: result.validated, sends: 0, ...result });
 }

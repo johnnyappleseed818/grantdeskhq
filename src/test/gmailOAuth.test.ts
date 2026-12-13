@@ -3,15 +3,15 @@ import { describe, expect, it, vi } from "vitest";
 const state = vi.hoisted(() => ({ savedState: null as Record<string, unknown> | null, savedConnection: null as Record<string, unknown> | null, consumed: { stateHash: "state-hash", adminEmail: "eli.katz@grantdeskhq.com", createdAt: "2026-12-06T00:00:00.000Z", expiresAt: "2030-12-06T00:00:00.000Z" } as Record<string, unknown> | null }));
 
 vi.mock("../../server/persistence.ts", () => ({
-  completeGmailOutboundMessage: vi.fn(), consumeGmailOAuthState: vi.fn(async () => state.consumed), markGmailOutboundAmbiguous: vi.fn(),
-  readGmailConnection: vi.fn(async () => null), readGmailInboundReply: vi.fn(async () => null), readGmailUnsubscribeToken: vi.fn(async () => null), readGtmContactSuppression: vi.fn(async () => ({ status: "CLEAR" })),
+  cancelGmailOutboundMessage: vi.fn(), completeGmailOutboundMessage: vi.fn(), consumeGmailOAuthState: vi.fn(async () => state.consumed), markGmailOutboundAmbiguous: vi.fn(),
+  listGmailOutboundReservations: vi.fn(async () => []), readGmailConnection: vi.fn(async () => null), readGmailInboundReply: vi.fn(async () => null), readGmailUnsubscribeToken: vi.fn(async () => null), readGtmContactSuppression: vi.fn(async () => ({ status: "CLEAR" })),
   recordGtmContactSuppression: vi.fn(), recordGtmOrganizationSuppression: vi.fn(), reserveGmailOutboundMessage: vi.fn(async () => ({ created: true })),
   saveGmailConnection: vi.fn(async (record: Record<string, unknown>) => { state.savedConnection = record; }), saveGmailInboundReply: vi.fn(),
   saveGmailOAuthState: vi.fn(async (record: Record<string, unknown>) => { state.savedState = record; }), saveGmailUnsubscribeToken: vi.fn()
 }));
 
-import { applyManualGmailSuppression, buildGmailAuthorizationUrl, completeGmailOAuthConnection, explicitOptOut, explicitOrganizationOptOut, extractFreshReplyText, gmailConnectionStatus, gmailOAuthConfiguration, senderIdentityFromGmail, startGmailOAuthConnection } from "../../server/gmailOAuth.ts";
-import { recordGtmContactSuppression, recordGtmOrganizationSuppression } from "../../server/persistence.ts";
+import { applyManualGmailSuppression, buildGmailAuthorizationUrl, completeGmailOAuthConnection, explicitOptOut, explicitOrganizationOptOut, extractFreshReplyText, gmailConnectionStatus, isGmailHardBounce, gmailOAuthConfiguration, senderIdentityFromGmail, sendGmailFirstTouch, startGmailOAuthConnection } from "../../server/gmailOAuth.ts";
+import { cancelGmailOutboundMessage, readGtmContactSuppression, recordGtmContactSuppression, recordGtmOrganizationSuppression } from "../../server/persistence.ts";
 
 const env = {
   GMAIL_OAUTH_CLIENT_ID: "test-client-id.apps.googleusercontent.com",
@@ -55,11 +55,24 @@ describe("Gmail OAuth connection safeguards", () => {
     vi.unstubAllGlobals();
   });
 
+  it("cancels a new reservation when suppression changes at the final Gmail send boundary", async () => {
+    vi.mocked(readGtmContactSuppression)
+      .mockResolvedValueOnce({ status: "CLEAR" } as never)
+      .mockResolvedValueOnce({ status: "BLOCKED" } as never);
+    await expect(sendGmailFirstTouch({ canonicalRecordId: "record", idempotencyKey: "key", recipientEmail: "grants@example.org", organizationDomain: "example.org", subject: "Subject", text: "Text", html: "<p>Text</p>", postalAddress: "123 Main St", publicOrigin: "https://grantdeskhq.com" }, { ...env, GMAIL_OUTBOUND_ENABLED: "true" })).rejects.toThrow(/suppressed/i);
+    expect(cancelGmailOutboundMessage).toHaveBeenCalledWith("key");
+  });
+
   it("recognizes explicit removal language only in fresh reply text and not in quoted outreach", () => {
     expect(explicitOptOut("Please remove me from future messages.")).toBe(true);
     expect(explicitOrganizationOptOut("Please do not contact anyone at our organization.")).toBe(true);
     expect(explicitOptOut(extractFreshReplyText("Thanks.\n\nOn Tue someone wrote:\n> Please unsubscribe"))).toBe(false);
     expect(extractFreshReplyText("Please stop.\n-- \nSignature")).toBe("Please stop.");
+  });
+
+  it("recognizes mailer-daemon delivery failures as hard bounces without treating them as human replies", () => {
+    expect(isGmailHardBounce("mailer-daemon@example.com", "Delivery Status Notification (Failure)")).toBe(true);
+    expect(isGmailHardBounce("person@example.org", "Thanks")).toBe(false);
   });
 
   it("stores manual recipient and organization-wide opt-outs through distinct permanent suppression records", async () => {

@@ -27,7 +27,7 @@ vi.mock("node:dns/promises", () => {
   return { lookup, default: { lookup } };
 });
 
-import { extractPublicPdfText, validateScannerSourceSeedsWithScrapeGraph } from "../../server/scannerScrapeGraphValidation.ts";
+import { extractPublicPdfText, scannerPaidFallbackAllowed, validateScannerSourceSeedsWithScrapeGraph } from "../../server/scannerScrapeGraphValidation.ts";
 
 const seed = (id: string, sourceUrl = "https://myowf.org/fiscalsponsorship"): ChannelSeedRecord => ({
   id, organization: "Oregon Wildlife Foundation", segment: "PARTNER", targetRoleGroup: ["Nonprofit Practice Lead"], source: "chatgpt_scanner_drive", sourceUrl,
@@ -37,6 +37,9 @@ const seed = (id: string, sourceUrl = "https://myowf.org/fiscalsponsorship"): Ch
 });
 
 describe("public-only scanner validation", () => {
+  it("never enables a paid fallback from runtime configuration or request options", () => {
+    expect(scannerPaidFallbackAllowed({ GTM_SCANNER_PUBLIC_SOURCE_ONLY: "false" }, { allowPaidFallback: true })).toBe(false);
+  });
   beforeEach(() => {
     vi.clearAllMocks();
     persistence.listGtmScannerRecoveryCohorts.mockResolvedValue([]);
