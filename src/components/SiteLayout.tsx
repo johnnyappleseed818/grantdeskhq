@@ -105,6 +105,7 @@ export function SiteLayout() {
           <div>
             <p className="footer-heading">Information</p>
             <div className="mt-3 grid gap-2 text-sm">
+              <Link to="/partners">For partners</Link>
               <Link to="/privacy">Privacy and data handling</Link>
               <Link to="/#security-faq">Security and FAQ</Link>
               <button type="button" className="footer-link-button" onClick={openAnalyticsPreferences}>Cookie settings</button>

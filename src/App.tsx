@@ -17,6 +17,7 @@ import { BlogIndexPage, BlogPostPage } from "./pages/BlogPage";
 import { ResourcesPage } from "./pages/ResourcesPage";
 import { ContactFeedbackPage } from "./pages/ContactFeedbackPage";
 import { GtmFeedbackPage } from "./pages/GtmFeedbackPage";
+import { PartnersPage } from "./pages/PartnersPage";
 import { AuthProvider } from "./lib/auth";
 import { AnalyticsManager } from "./lib/analytics";
 
@@ -52,6 +53,7 @@ export default function App() {
           <Route path="resources" element={<ResourcesPage />} />
           <Route path="contact" element={<ContactFeedbackPage />} />
           <Route path="blog/:slug" element={<BlogPostPage />} />
+          <Route path="partners" element={<PartnersPage />} />
           <Route path="compile" element={<CompilePage />} />
           <Route path="login" element={<LoginPage />} />
           <Route path="workspace" element={<WorkspacePage />} />

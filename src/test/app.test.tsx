@@ -103,19 +103,15 @@ describe("important routes", () => {
 
   it("provides a labelled contact form without exposing a personal address", () => {
     renderRoute("/assessment");
-    expect(screen.getByRole("link", { name: /Tell us about your workflow/i })).toHaveAttribute(
-      "href",
-      expect.stringMatching(/^https:\/\/docs\.google\.com\/forms\/d\/e\//)
-    );
-    expect(screen.getByRole("heading", { name: "Try one report at no cost" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /Tell us about your workflow/i })).toHaveAttribute("href", "#contact");
+    expect(screen.getByRole("heading", { name: "Start your Free First Award" })).toBeInTheDocument();
     expect(screen.getByLabelText("Name")).toBeInTheDocument();
     expect(screen.getByLabelText("Work email")).toBeInTheDocument();
     expect(screen.getByLabelText("Organization")).toBeInTheDocument();
     expect(screen.getByLabelText("Current grant-reporting process")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /Try one report free/i })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Request a Free First Award/i })).toBeInTheDocument();
     expect(document.body.textContent).not.toMatch(/eli@|Eli Katz/i);
   });
-
   it("shows the exact subscription pricing and capacity", () => {
     renderRoute("/pricing");
     for (const plan of ["Essentials", "Growth", "Portfolio"]) {

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   Archive,
   BarChart3,
@@ -10,6 +10,7 @@ import {
   ListChecks
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
+import { Link } from "react-router-dom";
 import { EvidenceDrawer, type EvidenceDetail } from "../components/EvidenceDrawer";
 import { StatusBadge } from "../components/StatusBadge";
 import type { BudgetCategoryName, MappingReviewStatus } from "../data/grantData";
@@ -21,6 +22,7 @@ import { SourcePackage } from "../components/demo/SourcePackage";
 import { Requirements } from "../components/demo/Requirements";
 import { FinancialMapping } from "../components/demo/FinancialMapping";
 import { MissingInputs } from "../components/demo/MissingInputs";
+import { trackAnalyticsEvent } from "../lib/analytics";
 import { NarrativeDraft } from "../components/demo/NarrativeDraft";
 import { QualityReview } from "../components/demo/QualityReview";
 import { ExportPackage } from "../components/demo/ExportPackage";
@@ -63,6 +65,7 @@ export function DemoPage() {
   const [evidence, setEvidence] = useState<EvidenceDetail | null>(null);
   const [packageGenerated, setPackageGenerated] = useState(false);
 
+  useEffect(() => { trackAnalyticsEvent("demo_opened", { surface: "demo" }); }, []);
   const unresolved = unresolvedReviewCount(reviewState);
   const exportEnabled = canGenerateReviewPackage(reviewState);
 
@@ -176,6 +179,7 @@ export function DemoPage() {
 
         <section className="demo-workspace" aria-live="polite">{renderActiveComponent()}</section>
       </div>
+      <section className="site-shell py-10 text-center"><p className="eyebrow">See the next step</p><h2 className="mt-2 text-3xl font-bold text-navy-950">See how GrantDeskHQ identifies budget variances and missing evidence.</h2><p className="mx-auto mt-3 max-w-2xl text-slate-600">This workspace uses synthetic data. Explore one appropriately redacted historical award only when you are ready to evaluate the workflow with your team.</p><div className="mt-5 flex justify-center gap-3"><Link className="button button-primary" to="/assessment">Try one award for free</Link><Link className="button button-secondary" to="/contact?category=SALES">Ask about my reporting workflow</Link></div></section>
       <EvidenceDrawer evidence={evidence} onClose={() => setEvidence(null)} />
     </div>
   );

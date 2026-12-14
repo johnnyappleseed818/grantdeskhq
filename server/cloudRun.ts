@@ -9,8 +9,8 @@ import { compileGrantReport } from "./reportCompiler.ts";
 import { preflightGrantSetup } from "./preflightCompiler.ts";
 import { compileReadinessAudit } from "./readinessCompiler.ts";
 import { HttpError, requireGtmAdmin, requireUser } from "./auth.ts";
-import { readBillingStatus, readCompilationByRequest, readGtmAwardScan, readGtmDailyScan, listFeedback, listReports, saveBillingEvent, saveCompilation, saveFeedback, saveGtmAwardScan, saveGtmDailyScan, saveReview } from "./persistence.ts";
-import { validateFeedbackInput, type FeedbackSubmission } from "../src/lib/feedback.ts";
+import { readBillingStatus, readCompilationByRequest, readGtmAwardScan, readGtmDailyScan, listFeedbackPage, listReports, saveBillingEvent, saveCompilation, saveFeedback, saveGtmAwardScan, saveGtmDailyScan, saveReview, summarizeFeedbackHistory, updateFeedbackReview } from "./persistence.ts";
+import { validateFeedbackInput, validateFeedbackReviewInput, type FeedbackSubmission } from "../src/lib/feedback.ts";
 import { runDailySocialScan } from "./gtmDailyScanner.ts";
 import { runDailyAwardScan } from "./gtmAwardScanner.ts";
 import { requireGtmScheduler } from "./schedulerAuth.ts";
@@ -162,15 +162,23 @@ async function handleFeedback(request: IncomingMessage, response: ServerResponse
   if (input.errors.length) return json(response, 400, { error: input.errors.join(" ") });
   if (input.value.website) return json(response, 202, { submitted: true, notificationStatus: "NOT_CONFIGURED" });
   const user = request.headers.authorization ? await requireUser(request) : null;
-  const submission: FeedbackSubmission = { id: `feedback_${randomUUID().replaceAll("-", "")}`, createdAt: new Date().toISOString(), userId: user?.uid || null, name: user?.name.trim() || input.value.name, email: user?.email.trim().toLowerCase() || input.value.email, organization: input.value.organization, category: input.value.category, message: input.value.message, sourcePage: input.value.sourcePage, status: "NEW", adminNotes: "", linkedCustomerId: null, notificationStatus: "NOT_CONFIGURED" };
+  const submission: FeedbackSubmission = { id: `feedback_${randomUUID().replaceAll("-", "")}`, createdAt: new Date().toISOString(), userId: user?.uid || null, name: user?.name.trim() || input.value.name, email: user?.email.trim().toLowerCase() || input.value.email, organization: input.value.organization, category: input.value.category, message: input.value.message, sourcePage: input.value.sourcePage, status: "NEW", disposition: "UNREVIEWED", adminNotes: "", linkedCustomerId: null, notificationStatus: "IN_APP_UNREAD", acknowledgedAt: null };
   await saveFeedback(submission);
   return json(response, 201, { submitted: true, notificationStatus: submission.notificationStatus });
 }
 
 async function handleGtmFeedback(request: IncomingMessage, response: ServerResponse) {
-  if (request.method !== "GET") return json(response, 405, { error: "Method not allowed." });
   requireGtmAdmin(await requireUser(request));
-  return json(response, 200, { feedback: await listFeedback() });
+  if (request.method === "GET") {
+    const url = new URL(request.url || "/api/gtm/feedback", "http://localhost"); const requestedLimit = Number(url.searchParams.get("limit") || "50");
+    const page = await listFeedbackPage(Number.isFinite(requestedLimit) ? requestedLimit : 50, url.searchParams.get("pageToken") || undefined);
+    return json(response, 200, { ...page, summary: await summarizeFeedbackHistory() });
+  }
+  if (request.method !== "PATCH") return json(response, 405, { error: "Method not allowed." });
+  const body = await readJson(request) as { id?: unknown; status?: unknown; disposition?: unknown; adminNotes?: unknown; acknowledge?: unknown };
+  const review = validateFeedbackReviewInput(body);
+  if (review.errors.length) return json(response, 400, { error: review.errors.join(" ") });
+  return json(response, 200, { feedback: await updateFeedbackReview(String(body.id || ""), review.value) });
 }
 
 function allowFeedbackAttempt(source: string) {

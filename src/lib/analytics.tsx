@@ -8,11 +8,13 @@ const OPEN_PREFERENCES_EVENT = "grantdeskhq:open-analytics-preferences";
 const PRIVATE_ROUTE_PREFIXES = ["/compile", "/gtm", "/login", "/readiness", "/workspace"];
 const DEFAULT_CLARITY_PROJECT_ID = "xzcynx2076";
 
+const UTM_PARAMETERS = ["utm_source", "utm_medium", "utm_campaign", "utm_content", "utm_term"] as const;
+const queuedAnalyticsEvents: Array<[AnalyticsEventName, AnalyticsEventProperties]> = [];
 type AnalyticsConsent = "granted" | "denied";
 type ClarityFunction = ((...args: unknown[]) => void) & { q?: unknown[][] };
-export type AnalyticsEventName = "free_first_report_click" | "signup_start" | "signup_complete" | "report_started" | "award_uploaded" | "report_generated" | "pricing_view" | "checkout_started" | "subscription_started" | "contact_opened" | "feedback_started" | "feedback_submitted";
+export type AnalyticsEventName = "free_first_report_click" | "signup_start" | "signup_complete" | "report_started" | "award_uploaded" | "report_generated" | "pricing_view" | "checkout_started" | "subscription_started" | "contact_opened" | "feedback_started" | "feedback_submitted" | "demo_opened" | "partner_path_opened" | "partner_contact_click";
 type AnalyticsEventProperties = {
-  surface?: "header" | "footer" | "pricing" | "resources" | "account" | "assessment" | "contact" | "workspace";
+  surface?: "header" | "footer" | "pricing" | "resources" | "account" | "assessment" | "contact" | "workspace" | "demo" | "partner";
   page_type?: "pricing";
   plan_key?: "starter" | "growth" | "agency";
 };
@@ -28,6 +30,13 @@ declare global {
     dataLayer?: unknown[][];
     gtag?: (...args: unknown[]) => void;
   }
+}
+
+/** Records only fixed conversion names and allowlisted, non-sensitive metadata. */
+export function trackAnalyticsEvent(name: AnalyticsEventName, properties: AnalyticsEventProperties = {}) {
+  if (typeof window === "undefined" || readStoredConsent() !== "granted") return;
+  if (!window.gtag) { queuedAnalyticsEvents.push([name, properties]); return; }
+  window.gtag("event", name, properties);
 }
 
 export function AnalyticsManager() {
@@ -68,11 +77,7 @@ export function AnalyticsManager() {
     window.clarity?.("set", "page_path", path);
     if (isPrivate || !config.googleAnalyticsMeasurementId || lastPageView.current === path) return;
     lastPageView.current = path;
-    window.gtag?.("event", "page_view", {
-      page_title: document.title,
-      page_location: `${window.location.origin}${path}`,
-      page_path: path
-    });
+    window.gtag?.("event", "page_view", { page_title: document.title, page_location: publicAnalyticsLocation(path), page_path: path });
   }, [config, consent, location.pathname]);
 
   const configured = Boolean(config?.googleAnalyticsMeasurementId || config?.clarityProjectId);
@@ -121,42 +126,21 @@ function readStoredConsent(): AnalyticsConsent | null {
 function sanitizeConfig(config: AnalyticsConfig): AnalyticsConfig {
   const measurementId = String(config.googleAnalyticsMeasurementId || "").trim();
   const clarityProjectId = String(config.clarityProjectId || DEFAULT_CLARITY_PROJECT_ID).trim();
-  return {
-    googleAnalyticsMeasurementId: /^G-[A-Z0-9]+$/i.test(measurementId) ? measurementId : undefined,
-    clarityProjectId: /^[a-z0-9]+$/i.test(clarityProjectId) ? clarityProjectId : undefined
-  };
+  return { googleAnalyticsMeasurementId: /^G-[A-Z0-9]+$/i.test(measurementId) ? measurementId : undefined, clarityProjectId: /^[a-z0-9]+$/i.test(clarityProjectId) ? clarityProjectId : undefined };
 }
-
-function normalizedPagePath(pathname: string) {
-  const clean = pathname.replace(/\/{2,}/g, "/").replace(/\/$/, "");
-  return clean || "/";
+function normalizedPagePath(pathname: string) { const clean = pathname.replace(/\/{2,}/g, "/").replace(/\/$/, ""); return clean || "/"; }
+function publicAnalyticsLocation(path: string) {
+  const query = new URLSearchParams();
+  for (const parameter of UTM_PARAMETERS) { const value = new URLSearchParams(window.location.search).get(parameter)?.trim() || ""; if (/^[a-z0-9._~-]{1,100}$/i.test(value)) query.set(parameter, value); }
+  const search = query.toString(); return window.location.origin + path + (search ? `?${search}` : "");
 }
-
-function analyticsConsent(analyticsStorage: AnalyticsConsent) {
-  return {
-    analytics_storage: analyticsStorage,
-    ad_storage: "denied",
-    ad_user_data: "denied",
-    ad_personalization: "denied"
-  };
-}
-
+function analyticsConsent(analyticsStorage: AnalyticsConsent) { return { analytics_storage: analyticsStorage, ad_storage: "denied", ad_user_data: "denied", ad_personalization: "denied" }; }
 function initializeGoogleAnalytics(measurementId: string) {
-  window.dataLayer = window.dataLayer || [];
-  window.gtag = window.gtag || ((...args: unknown[]) => window.dataLayer?.push(args));
-  window.gtag("consent", "default", analyticsConsent("granted"));
-  window.gtag("js", new Date());
-  window.gtag("config", measurementId, {
-    send_page_view: false,
-    allow_google_signals: false,
-    allow_ad_personalization_signals: false
-  });
+  window.dataLayer = window.dataLayer || []; window.gtag = window.gtag || ((...args: unknown[]) => window.dataLayer?.push(args));
+  window.gtag("consent", "default", analyticsConsent("granted")); window.gtag("js", new Date()); window.gtag("config", measurementId, { send_page_view: false, allow_google_signals: false, allow_ad_personalization_signals: false });
+  while (queuedAnalyticsEvents.length) { const [name, properties] = queuedAnalyticsEvents.shift()!; window.gtag("event", name, properties); }
   if (document.getElementById("grantdeskhq-google-analytics")) return;
-  const script = document.createElement("script");
-  script.id = "grantdeskhq-google-analytics";
-  script.async = true;
-  script.src = `https://www.googletagmanager.com/gtag/js?id=${encodeURIComponent(measurementId)}`;
-  document.head.append(script);
+  const script = document.createElement("script"); script.id = "grantdeskhq-google-analytics"; script.async = true; script.src = `https://www.googletagmanager.com/gtag/js?id=${encodeURIComponent(measurementId)}`; document.head.append(script);
 }
 
 function initializeClarity(projectId: string) {

@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { canGenerateReviewPackage, isValidCompilationRequestId } from "../src/lib/prototype.ts";
 import type { CompilationRequest, CompilationResult, PersistedCompilationResponse, SavedReportSummary } from "../src/types/prototype.ts";
 import type { AwardDiscoveryScan, DailySocialScan } from "../src/lib/gtm.ts";
-import type { FeedbackSubmission } from "../src/lib/feedback.ts";
+import type { FeedbackDisposition, FeedbackSubmission } from "../src/lib/feedback.ts";
 import type { AuthenticatedUser } from "./auth.ts";
 import type { BillingEventSnapshot } from "./billing.ts";
 
@@ -12,19 +12,36 @@ const firestoreBase = `https://firestore.googleapis.com/v1/projects/${projectId}
 const compilationVersion = "2026-08-10-evidence-v2";
 let tokenCache: { token: string; expiresAt: number } | null = null;
 
+export interface FeedbackHistorySummary { total: number; unread: number; unresolved: number; earliestCreatedAt: string | null; latestCreatedAt: string | null; byDisposition: Record<FeedbackDisposition, number>; }
+export interface FeedbackPage { feedback: FeedbackSubmission[]; nextPageToken: string | null; }
+
 export async function saveFeedback(submission: FeedbackSubmission) {
   const accessToken = await gcpToken();
-  await writeDocument(accessToken, `feedback/records/submissions/${safeFeedbackDocumentId(submission.id)}`, { ...submission, userId: submission.userId || "", linkedCustomerId: submission.linkedCustomerId || "" });
+  await writeDocument(accessToken, `feedback/records/submissions/${safeFeedbackDocumentId(submission.id)}`, { ...submission, userId: submission.userId || "", linkedCustomerId: submission.linkedCustomerId || "", acknowledgedAt: submission.acknowledgedAt || "" });
   return submission;
 }
-
-export async function listFeedback(limit = 100): Promise<FeedbackSubmission[]> {
-  const accessToken = await gcpToken();
-  const response = await authorizedFetch(`${firestoreBase}/feedback/records/submissions?pageSize=${Math.min(Math.max(limit, 1), 100)}`, accessToken);
-  if (response.status === 404) return [];
+export async function listFeedbackPage(limit = 50, pageToken?: string): Promise<FeedbackPage> { return await readFeedbackPage(await gcpToken(), limit, pageToken); }
+export async function summarizeFeedbackHistory(): Promise<FeedbackHistorySummary> {
+  const accessToken = await gcpToken(); const byDisposition: Record<FeedbackDisposition, number> = { UNREVIEWED: 0, GENUINE_PROSPECT: 0, POTENTIAL_PARTNER: 0, RESOLVED_REQUEST: 0, DUPLICATE: 0, TEST: 0, SPAM: 0 };
+  let total = 0; let unread = 0; let unresolved = 0; let earliestCreatedAt: string | null = null; let latestCreatedAt: string | null = null; let pageToken: string | undefined; const seenTokens = new Set<string>();
+  do { const page = await readFeedbackPage(accessToken, 100, pageToken); for (const record of page.feedback) { total += 1; byDisposition[record.disposition] += 1; if (record.notificationStatus === "IN_APP_UNREAD") unread += 1; if (record.status !== "RESOLVED" && record.status !== "CLOSED") unresolved += 1; if (!earliestCreatedAt || record.createdAt < earliestCreatedAt) earliestCreatedAt = record.createdAt; if (!latestCreatedAt || record.createdAt > latestCreatedAt) latestCreatedAt = record.createdAt; } pageToken = page.nextPageToken || undefined; if (pageToken && seenTokens.has(pageToken)) throw new Error("Feedback history pagination did not advance."); if (pageToken) seenTokens.add(pageToken); } while (pageToken);
+  return { total, unread, unresolved, earliestCreatedAt, latestCreatedAt, byDisposition };
+}
+export async function listFeedback(limit = 100): Promise<FeedbackSubmission[]> { return (await listFeedbackPage(limit)).feedback; }
+async function readFeedbackPage(accessToken: string, limit: number, pageToken?: string): Promise<FeedbackPage> {
+  const params = new URLSearchParams({ pageSize: String(Math.min(Math.max(limit, 1), 100)), orderBy: "createdAt desc" }); if (pageToken) params.set("pageToken", pageToken);
+  const response = await authorizedFetch(`${firestoreBase}/feedback/records/submissions?${params.toString()}`, accessToken);
+  if (response.status === 404) return { feedback: [], nextPageToken: null };
   if (!response.ok) throw new Error(`Feedback records could not be loaded (${response.status}).`);
-  const body = await response.json() as { documents?: Array<{ fields?: Record<string, FirestoreValue> }> };
-  return (body.documents || []).map((document) => feedbackFromRecord(decodeFields(document.fields || {}))).filter((record): record is FeedbackSubmission => Boolean(record)).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  const body = await response.json() as { documents?: Array<{ fields?: Record<string, FirestoreValue> }>; nextPageToken?: string };
+  return { feedback: (body.documents || []).map((document) => feedbackFromRecord(decodeFields(document.fields || {}))).filter((record): record is FeedbackSubmission => Boolean(record)), nextPageToken: String(body.nextPageToken || "") || null };
+}
+export async function updateFeedbackReview(id: string, review: Pick<FeedbackSubmission, "status" | "disposition" | "adminNotes"> & { acknowledge?: boolean }): Promise<FeedbackSubmission> {
+  const accessToken = await gcpToken(); const path = "feedback/records/submissions/" + safeFeedbackDocumentId(id); const response = await authorizedFetch(firestoreBase + "/" + path, accessToken);
+  if (response.status === 404) throw new Error("Feedback submission was not found."); if (!response.ok) throw new Error("Feedback submission could not be loaded (" + response.status + ").");
+  const existing = feedbackFromRecord(decodeFields(((await response.json()) as { fields?: Record<string, FirestoreValue> }).fields || {})); if (!existing) throw new Error("Feedback submission is invalid.");
+  const acknowledged = review.acknowledge || review.status !== "NEW"; const updated = { ...existing, status: review.status, disposition: review.disposition, adminNotes: review.adminNotes, notificationStatus: acknowledged ? "IN_APP_ACKNOWLEDGED" as const : existing.notificationStatus, acknowledgedAt: acknowledged ? existing.acknowledgedAt || new Date().toISOString() : existing.acknowledgedAt };
+  await writeDocument(accessToken, path, { ...updated, userId: updated.userId || "", linkedCustomerId: updated.linkedCustomerId || "", acknowledgedAt: updated.acknowledgedAt || "" }); return updated;
 }
 
 export async function saveCompilation(user: AuthenticatedUser, request: CompilationRequest, result: CompilationResult) {
@@ -246,8 +263,8 @@ function safeFeedbackDocumentId(value: string) {
 
 function feedbackFromRecord(record: Record<string, unknown>): FeedbackSubmission | null {
   const categories = ["PRODUCT_FEEDBACK", "FEATURE_REQUEST", "PROBLEM_BUG", "BILLING_ACCOUNT", "SALES", "PARTNERSHIP", "OTHER"];
-  const statuses = ["NEW", "REVIEWED", "PLANNED", "RESOLVED", "CLOSED"];
-  const id = String(record.id || "");
+  const statuses = ["NEW", "REVIEWED", "PLANNED", "RESOLVED", "CLOSED"]; const dispositions = ["UNREVIEWED", "GENUINE_PROSPECT", "POTENTIAL_PARTNER", "RESOLVED_REQUEST", "DUPLICATE", "TEST", "SPAM"]; const id = String(record.id || "");
   if (!/^feedback_[a-f0-9]{32}$/.test(id) || !categories.includes(String(record.category)) || !statuses.includes(String(record.status))) return null;
-  return { id, createdAt: String(record.createdAt || ""), userId: String(record.userId || "") || null, name: String(record.name || ""), email: String(record.email || ""), organization: String(record.organization || ""), category: String(record.category) as FeedbackSubmission["category"], message: String(record.message || ""), sourcePage: String(record.sourcePage || ""), status: String(record.status) as FeedbackSubmission["status"], adminNotes: String(record.adminNotes || ""), linkedCustomerId: String(record.linkedCustomerId || "") || null, notificationStatus: record.notificationStatus === "SENT" || record.notificationStatus === "FAILED" ? record.notificationStatus : "NOT_CONFIGURED" };
+  const legacyNotification = String(record.notificationStatus || "");
+  return { id, createdAt: String(record.createdAt || ""), userId: String(record.userId || "") || null, name: String(record.name || ""), email: String(record.email || ""), organization: String(record.organization || ""), category: String(record.category) as FeedbackSubmission["category"], message: String(record.message || ""), sourcePage: String(record.sourcePage || ""), status: String(record.status) as FeedbackSubmission["status"], disposition: dispositions.includes(String(record.disposition)) ? String(record.disposition) as FeedbackSubmission["disposition"] : "UNREVIEWED", adminNotes: String(record.adminNotes || ""), linkedCustomerId: String(record.linkedCustomerId || "") || null, notificationStatus: legacyNotification === "SENT" || legacyNotification === "FAILED" || legacyNotification === "IN_APP_ACKNOWLEDGED" ? legacyNotification : "IN_APP_UNREAD", acknowledgedAt: String(record.acknowledgedAt || "") || null };
 }
