@@ -45,51 +45,119 @@ else
   gmail_api_enabled="false"
 fi
 
-# Verify the exact project-scoped permissions required by this script before
-# showing a hidden-input prompt. The bearer token remains in process memory,
-# is never printed, and is unset immediately after the preflight request.
-required_permissions=(
+# Verify permissions against their real resource scopes before showing a
+# hidden-input prompt.  Project permissions cover Service Usage and Secret
+# Manager; Cloud Run permissions are checked on this service itself.  Each
+# request pins quota/accounting to the intended project so Cloud Shell does not
+# silently use another quota project.  Responses are written to a private
+# temporary file and parsed from that file: Python's stdin stays dedicated to
+# its heredoc program and cannot consume JSON accidentally.
+umask 077
+preflight_response_file="$(mktemp)"
+secret_file=""
+key_file=""
+cleanup() { rm -f "$preflight_response_file" "${secret_file:-}" "${key_file:-}"; }
+trap cleanup EXIT HUP INT TERM
+
+preflight_iam_permissions() {
+  local scope_label="$1"
+  local endpoint="$2"
+  shift 2
+  local permissions=("$@")
+  local payload http_status missing_permissions api_message
+
+  payload="$(python3 - "${permissions[@]}" <<'PYTHON'
+import json
+import sys
+print(json.dumps({"permissions": sys.argv[1:]}))
+PYTHON
+)"
+  if ! http_status="$(curl --silent --show-error \
+    --output "$preflight_response_file" \
+    --write-out '%{http_code}' \
+    --request POST \
+    --header "Authorization: Bearer ${access_token}" \
+    --header "X-Goog-User-Project: ${PROJECT}" \
+    --header 'Content-Type: application/json' \
+    --data "$payload" \
+    "$endpoint")"; then
+    echo "Permission preflight transport failure for ${scope_label}. No OAuth secret was requested." >&2
+    exit 3
+  fi
+  if [[ "$http_status" != "200" ]]; then
+    api_message="$(python3 - "$preflight_response_file" <<'PYTHON'
+import json
+import sys
+try:
+    document = json.load(open(sys.argv[1], encoding="utf-8"))
+    error = document.get("error", {}) if isinstance(document, dict) else {}
+    message = error.get("message") if isinstance(error, dict) else None
+    if isinstance(message, str) and message.strip():
+        print(" ".join(message.split())[:300])
+except Exception:
+    pass
+PYTHON
+)"
+    if [[ -n "$api_message" ]]; then
+      echo "Permission preflight API failure for ${scope_label}: HTTP ${http_status}: ${api_message}. No OAuth secret was requested." >&2
+    else
+      echo "Permission preflight API failure for ${scope_label}: HTTP ${http_status}. No OAuth secret was requested." >&2
+    fi
+    exit 3
+  fi
+  if ! missing_permissions="$(python3 - "$preflight_response_file" "${permissions[@]}" <<'PYTHON'
+import json
+import sys
+
+response_path = sys.argv[1]
+expected = sys.argv[2:]
+try:
+    with open(response_path, encoding="utf-8") as handle:
+        document = json.load(handle)
+except Exception as exc:
+    print(f"invalid JSON: {exc}", file=sys.stderr)
+    raise SystemExit(2)
+
+returned = document.get("permissions") if isinstance(document, dict) else None
+if not isinstance(returned, list) or any(not isinstance(permission, str) for permission in returned):
+    print("response.permissions must be an array of strings", file=sys.stderr)
+    raise SystemExit(2)
+
+granted = set(returned)
+print("\n".join(permission for permission in expected if permission not in granted))
+PYTHON
+)"; then
+    echo "Permission preflight returned malformed JSON for ${scope_label}; no OAuth secret was requested." >&2
+    exit 3
+  fi
+  if [[ -n "$missing_permissions" ]]; then
+    printf 'Missing required %s permission(s): %s\n' "$scope_label" "${missing_permissions//$'\n'/ }" >&2
+    echo "No OAuth secret was requested or stored." >&2
+    exit 3
+  fi
+}
+
+project_permissions=(
   "serviceusage.services.list"
-  "run.services.get"
-  "run.services.update"
   "secretmanager.secrets.get"
   "secretmanager.secrets.create"
   "secretmanager.versions.add"
   "secretmanager.secrets.setIamPolicy"
 )
 if [[ "$gmail_api_enabled" == "false" ]]; then
-  required_permissions+=("serviceusage.services.enable")
+  project_permissions+=("serviceusage.services.enable")
 fi
-permission_payload="$(python3 - "${required_permissions[@]}" <<'PYTHON'
-import json
-import sys
-print(json.dumps({"permissions": sys.argv[1:]}))
-PYTHON
-)"
+service_permissions=("run.services.get" "run.services.update")
 access_token="$(gcloud auth print-access-token --project="$PROJECT")"
-if ! permission_response="$(curl --fail --silent --show-error \
-  --request POST \
-  --header "Authorization: Bearer ${access_token}" \
-  --header 'Content-Type: application/json' \
-  --data "$permission_payload" \
-  "https://cloudresourcemanager.googleapis.com/v1/projects/${PROJECT}:testIamPermissions")"; then
-  unset access_token
-  echo "Unable to complete the project permission preflight. Confirm that this Cloud Shell user can test IAM permissions on project ${PROJECT}; no OAuth secret was requested." >&2
-  exit 3
-fi
+preflight_iam_permissions \
+  "project" \
+  "https://cloudresourcemanager.googleapis.com/v1/projects/${PROJECT}:testIamPermissions" \
+  "${project_permissions[@]}"
+preflight_iam_permissions \
+  "Cloud Run service ${SERVICE}" \
+  "https://run.googleapis.com/v2/projects/${PROJECT}/locations/${REGION}/services/${SERVICE}:testIamPermissions" \
+  "${service_permissions[@]}"
 unset access_token
-granted_permissions="$(python3 -c 'import json,sys; print("\\n".join(json.load(sys.stdin).get("permissions", [])))' <<<"$permission_response")"
-missing_permissions=()
-for permission in "${required_permissions[@]}"; do
-  if ! grep -Fxq "$permission" <<<"$granted_permissions"; then
-    missing_permissions+=("$permission")
-  fi
-done
-if (( ${#missing_permissions[@]} > 0 )); then
-  printf 'Missing required project permission(s): %s\n' "${missing_permissions[*]}" >&2
-  echo "No OAuth secret was requested or stored." >&2
-  exit 3
-fi
 
 runtime_service_account="$(gcloud run services describe "$SERVICE" --project="$PROJECT" --region="$REGION" --format="value(spec.template.spec.serviceAccountName)")"
 if [[ ! "$runtime_service_account" =~ ^[^[:space:]@]+@[^[:space:]@]+\.iam\.gserviceaccount\.com$ ]]; then
@@ -121,11 +189,8 @@ if [[ "$gmail_api_enabled" == "false" ]]; then
   printf 'Enabled Gmail API for %s.\n' "$PROJECT"
 fi
 
-umask 077
 secret_file="$(mktemp)"
 key_file="$(mktemp)"
-cleanup() { rm -f "$secret_file" "$key_file"; }
-trap cleanup EXIT HUP INT TERM
 
 printf "Google OAuth client ID (Web application): " >&2
 IFS= read -r client_id
