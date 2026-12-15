@@ -25,12 +25,12 @@ describe("GTM opportunity accuracy", () => {
 
   it("requires corroboration before assigning very-high intent", () => {
     const corroborated = initialOpportunities.find((item) => item.id === "job-ja-south-florida-2026")!;
-    expect(assessOpportunityAccuracy(corroborated)).toMatchObject({ score: 96, label: "very_high", readyForAction: true, confidence: "high" });
+    expect(assessOpportunityAccuracy(corroborated, "2026-08-10")).toMatchObject({ score: 96, label: "very_high", readyForAction: true, confidence: "high" });
 
     const oneSource = initialOpportunities.find((item) => item.id === "job-rodale-2026")!;
-    expect(assessOpportunityAccuracy(oneSource).score).toBe(91);
-    expect(assessOpportunityAccuracy(oneSource).label).toBe("high");
-    expect(assessOpportunityAccuracy(oneSource).warnings.join(" ")).toMatch(/one source/i);
+    expect(assessOpportunityAccuracy(oneSource, "2026-08-10").score).toBe(91);
+    expect(assessOpportunityAccuracy(oneSource, "2026-08-10").label).toBe("high");
+    expect(assessOpportunityAccuracy(oneSource, "2026-08-10").warnings.join(" ")).toMatch(/one source/i);
   });
 
   it("blocks unresolved entities and conflicting evidence", () => {
@@ -51,9 +51,10 @@ describe("GTM opportunity accuracy", () => {
   });
 
   it("keeps verified action-ready leads above unverified research candidates", () => {
-    const candidate: GtmOpportunity = { ...initialOpportunities[0], id: "research-candidate", primaryContact: undefined };
-    const ranked = rankGtmOpportunities([candidate, initialOpportunities[0]]);
-    expect(ranked[0].id).toBe(initialOpportunities[0].id);
+    const currentOpportunity: GtmOpportunity = { ...initialOpportunities[0], observedAt: new Date().toISOString().slice(0, 10) };
+    const candidate: GtmOpportunity = { ...currentOpportunity, id: "research-candidate", primaryContact: undefined };
+    const ranked = rankGtmOpportunities([candidate, currentOpportunity]);
+    expect(ranked[0].id).toBe(currentOpportunity.id);
     expect(ranked[1].id).toBe("research-candidate");
   });
 
@@ -64,7 +65,7 @@ describe("GTM opportunity accuracy", () => {
   });
 
   it("does not allow a lead to be marked contacted before review approval", () => {
-    const accuracy = assessOpportunityAccuracy(initialOpportunities[2]);
+    const accuracy = assessOpportunityAccuracy(initialOpportunities[2], "2026-08-10");
     expect(canMoveToContacted("new", accuracy)).toBe(false);
     expect(canMoveToContacted("ready", accuracy)).toBe(true);
   });
@@ -148,8 +149,7 @@ describe("GTM command center", () => {
     expect(screen.getAllByText(/Maureen Lister/).length).toBeGreaterThan(0);
     expect(screen.getAllByRole("link", { name: "info@perkins.org" }).length).toBeGreaterThan(0);
   });
-
-  it("requires explicit approval before the contacted action is enabled", async () => {
+  it("keeps the contacted action disabled after approval when evidence has gone stale", async () => {
     const user = userEvent.setup();
     render(<MemoryRouter><GtmDashboardContent seedOpportunities={initialOpportunities} /></MemoryRouter>);
     const jaHeading = screen.getByRole("heading", { name: "Junior Achievement of South Florida" });
@@ -158,11 +158,8 @@ describe("GTM command center", () => {
     expect(contacted).toBeDisabled();
     const approve = Array.from(card.querySelectorAll("button")).find((button) => button.textContent?.includes("Approve for outreach"))!;
     await user.click(approve);
-    expect(contacted).toBeEnabled();
-    const emailDraft = screen.getByRole("link", { name: "Open email draft" });
-    expect(emailDraft).toHaveAttribute("href", expect.stringMatching(/^mailto:allie\.martinez@jasouthflorida\.org\?/));
-    await user.click(contacted);
-    expect(card.textContent).toMatch(/contacted/i);
+    expect(contacted).toBeDisabled();
+    expect(screen.queryByRole("link", { name: "Open email draft" })).not.toBeInTheDocument();
   });
 
   it("supports keyboard-accessible tab and filter controls", () => {
