@@ -9,7 +9,7 @@ import { compileGrantReport } from "./reportCompiler.ts";
 import { preflightGrantSetup } from "./preflightCompiler.ts";
 import { compileReadinessAudit } from "./readinessCompiler.ts";
 import { HttpError, requireGtmAdmin, requireUser } from "./auth.ts";
-import { addSupportingEvidence, beginFreeFirstAward, checkReliabilityDependencies, confirmEvidenceMatch, deleteReport, finalizeCompilationAnalysisCache, importGtmChannelSeeds, listGtmChannelSeeds, readBillingAttribution, readBillingStatus, readCompilationAnalysisCache, readCompilationById, readCompilationByRequest, readFreeFirstAwardStatus, readGtmAwardScan, readGtmContactSuppression, readGtmContentEngineState, readGtmControlPlaneReconciliation, readGtmDailyScan, readGtmDirectDiscoveryScan, readGtmEnrichmentUsage, readGtmInventoryAutopilot, readGtmOpportunityEngineState, readGtmOutcomeEvents, readGtmPartnerDiscoveryScan, readGtmShadowStatus, readInstantlyRecords, readInstantlyStatus, readSearchConsoleState, readLatestReliabilityCanary, readReliabilityDashboard, listFeedback, listReports, recordGtmContactSuppression, reconcileLifecycleNurture, removeSupportingEvidence, saveBillingEvent, saveFeedback, saveFunnelPreferences, saveGtmContentEngineState, saveGtmDailyScan, saveGtmDirectDiscoveryScan, saveGtmInventoryAutopilot, saveGtmOpportunityEngineState, saveGtmOutcomeEvent, saveGtmPartnerDiscoveryScan, saveInstantlyRecord, saveInstantlyStatus, saveInstantlyWebhookEvent, saveLifecycleEvent, saveCompilation, saveGtmAwardScan, saveGtmControlPlaneReconciliation, saveGtmShadowStatus, saveSearchConsoleState, saveReview, updateGtmDailySocialItem } from "./persistence.ts";
+import { addSupportingEvidence, beginFreeFirstAward, checkReliabilityDependencies, confirmEvidenceMatch, deleteReport, finalizeCompilationAnalysisCache, importGtmChannelSeeds, listGtmChannelSeeds, readBillingAttribution, readBillingStatus, readCompilationAnalysisCache, readCompilationById, readCompilationByRequest, readFreeFirstAwardStatus, readGtmAwardScan, readGtmContactSuppression, readGtmContentEngineState, readGtmControlPlaneReconciliation, readGtmDailyScan, readGtmDirectDiscoveryScan, readGtmEnrichmentUsage, readGtmInventoryAutopilot, readGtmOpportunityEngineState, readGtmOutcomeEvents, readGtmPartnerDiscoveryScan, readGtmShadowStatus, readInstantlyRecords, readInstantlyStatus, readSearchConsoleState, readLatestReliabilityCanary, readReliabilityDashboard, listFeedbackPage, summarizeFeedbackHistory, listReports, recordGtmContactSuppression, reconcileLifecycleNurture, removeSupportingEvidence, saveBillingEvent, saveFeedback, saveFunnelPreferences, saveGtmContentEngineState, saveGtmDailyScan, saveGtmDirectDiscoveryScan, saveGtmInventoryAutopilot, saveGtmOpportunityEngineState, saveGtmOutcomeEvent, saveGtmPartnerDiscoveryScan, saveInstantlyRecord, saveInstantlyStatus, saveInstantlyWebhookEvent, saveLifecycleEvent, saveCompilation, saveGtmAwardScan, saveGtmControlPlaneReconciliation, saveGtmShadowStatus, saveSearchConsoleState, saveReview, updateGtmDailySocialItem } from "./persistence.ts";
 import { validateFeedbackInput, type FeedbackSubmission } from "../src/lib/feedback.ts";
 import { validateFeedbackReviewInput } from "../src/lib/feedback.ts";
 import { confirmedHumanOutreach, summarizeOutreach } from "../src/lib/gtmOutreach.ts";
@@ -384,18 +384,22 @@ async function handleFeedback(request: IncomingMessage, response: ServerResponse
   if (!allowFeedbackAttempt(source)) return json(response, 429, { error: "Too many feedback submissions. Please try again later." });
   const input = validateFeedbackInput(await readJson(request));
   if (input.errors.length) return json(response, 400, { error: input.errors.join(" ") });
-  if (input.value.website) return json(response, 202, { submitted: true, notificationStatus: "NOT_CONFIGURED" });
+  if (input.value.website) return json(response, 202, { submitted: true, notificationStatus: "IN_APP_UNREAD" });
   const user = request.headers.authorization ? await requireUser(request) : null;
-  const submission: FeedbackSubmission = { id: `feedback_${randomUUID().replaceAll("-", "")}`, createdAt: new Date().toISOString(), userId: user?.uid || null, name: user?.name.trim() || input.value.name, email: user?.email.trim().toLowerCase() || input.value.email, organization: input.value.organization, category: input.value.category, message: input.value.message, sourcePage: input.value.sourcePage, status: "NEW", adminNotes: "", linkedCustomerId: null, notificationStatus: "NOT_CONFIGURED" };
+  const submission: FeedbackSubmission = { id: `feedback_${randomUUID().replaceAll("-", "")}`, createdAt: new Date().toISOString(), userId: user?.uid || null, name: user?.name.trim() || input.value.name, email: user?.email.trim().toLowerCase() || input.value.email, organization: input.value.organization, category: input.value.category, message: input.value.message, sourcePage: input.value.sourcePage, status: "NEW", disposition: "UNREVIEWED", adminNotes: "", linkedCustomerId: null, notificationStatus: "IN_APP_UNREAD", acknowledgedAt: null };
   await saveFeedback(submission);
   return json(response, 201, { submitted: true, notificationStatus: submission.notificationStatus });
 }
 
 async function handleGtmFeedback(request: IncomingMessage, response: ServerResponse) {
   requireGtmAdmin(await requireUser(request));
-  if (request.method === "GET") return json(response, 200, { feedback: await listFeedback() });
+  if (request.method === "GET") {
+    const url = new URL(request.url || "/api/gtm/feedback", "http://localhost"); const requestedLimit = Number(url.searchParams.get("limit") || "50");
+    const page = await listFeedbackPage(Number.isFinite(requestedLimit) ? requestedLimit : 50, url.searchParams.get("pageToken") || undefined);
+    return json(response, 200, { ...page, summary: await summarizeFeedbackHistory() });
+  }
   if (request.method !== "PATCH") return json(response, 405, { error: "Method not allowed." });
-  const body = await readJson(request) as { id?: unknown; status?: unknown; adminNotes?: unknown };
+  const body = await readJson(request) as { id?: unknown; status?: unknown; disposition?: unknown; adminNotes?: unknown; acknowledge?: unknown };
   const review = validateFeedbackReviewInput(body);
   if (review.errors.length) return json(response, 400, { error: review.errors.join(" ") });
   return json(response, 200, { feedback: await updateFeedbackReview(String(body.id || ""), review.value) });

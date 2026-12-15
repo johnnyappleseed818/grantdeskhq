@@ -21,6 +21,6 @@ describe("feedback input validation", () => {
 
   it("accepts only the documented review lifecycle and bounded admin notes", async () => {
     const { validateFeedbackReviewInput } = await import("../lib/feedback");
-    for (const status of ["NEW", "REVIEWED", "PLANNED", "RESOLVED", "CLOSED"]) expect(validateFeedbackReviewInput({ status, adminNotes: "Reviewed by GTM." }).errors).toEqual([]);
-    expect(validateFeedbackReviewInput({ status: "SENT", adminNotes: "x".repeat(5001) }).errors).toEqual(expect.arrayContaining(["Choose a valid feedback review status.", "Admin notes must be 5,000 characters or fewer."]));
+    for (const status of ["NEW", "REVIEWED", "PLANNED", "RESOLVED", "CLOSED"]) expect(validateFeedbackReviewInput({ status, disposition: "UNREVIEWED", adminNotes: "Reviewed by GTM." }).errors).toEqual([]);
+    expect(validateFeedbackReviewInput({ status: "SENT", disposition: "UNKNOWN", adminNotes: "x".repeat(5001) }).errors).toEqual(expect.arrayContaining(["Choose a valid feedback review status.", "Choose a valid inquiry classification.", "Admin notes must be 5,000 characters or fewer."]));
   });
