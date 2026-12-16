@@ -132,7 +132,7 @@ export async function dispatchGmailFirstTouches(
 }
 
 export function gmailDispatchConfiguration(env: NodeJS.ProcessEnv = process.env): GmailDispatchConfiguration {
-  const dailyLimit = boundedPositiveInteger(env.GMAIL_DAILY_FIRST_TOUCH_LIMIT, 500);
+  const dailyLimit = boundedPositiveInteger(env.GMAIL_DAILY_FIRST_TOUCH_LIMIT, 30);
   const postalAddress = String(env.GMAIL_BUSINESS_POSTAL_ADDRESS || "").trim().replace(/\s+/g, " ").slice(0, 240);
   return { dailyLimit, postalAddress, publicOrigin: "https://grantdeskhq.com" };
 }

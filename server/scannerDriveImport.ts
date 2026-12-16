@@ -7,7 +7,7 @@ export const SCANNER_DRIVE_FOLDER_ID = "1zfDj-tZGTLgVtlzn8isKRCNCyprIf_h2";
 const maxBatchBytes = 512_000;
 type DriveFile = { id?: string; name?: string; mimeType?: string; parents?: string[]; size?: string };
 type DriveFilePage = { files?: DriveFile[]; nextPageToken?: string };
-export interface ScannerDriveReceiptMirror { state: "MIRRORED" | "FAILED"; fileId: string; error: string; }
+export interface ScannerDriveReceiptMirror { state: "MIRRORED" | "RETRYABLE_FAILURE" | "PERMANENT_FAILURE" | "FAILED"; fileId: string; error: string; }
 export interface ScannerDriveImportFileResult { receipt: GtmScannerImportReceipt; importedNow: boolean; mirror: ScannerDriveReceiptMirror; }
 export interface ScannerReceiptProjection {
   id: string;
@@ -44,8 +44,21 @@ export interface ScannerReceiptProjection {
 /** A scheduler retry is safe here: the durable batch receipt is already
  * written before mirroring, so the next invocation retries only the missing
  * immutable Drive receipt and cannot reinsert a candidate or call a provider. */
+export function permanentScannerReceiptMirrorFailure(error: string) {
+  return /storageQuotaExceeded/i.test(String(error || ""));
+}
+
+/** Normalizes legacy FAILED status records without modifying the immutable
+ * receipt. The documented Drive storage quota failure cannot recover by a
+ * scheduler retry, so it becomes visible as terminal operational debt. */
+export function normalizeScannerReceiptMirrorStatus(status: GtmScannerReceiptMirrorStatus): GtmScannerReceiptMirrorStatus {
+  return status.state === "FAILED" && permanentScannerReceiptMirrorFailure(status.error)
+    ? { ...status, state: "PERMANENT_FAILURE" }
+    : status;
+}
+
 export function scannerReceiptMirrorRetryRequired(receipts: readonly ScannerDriveImportFileResult[]) {
-  return receipts.some((item) => item.mirror.state === "FAILED");
+  return receipts.some((item) => item.mirror.state === "RETRYABLE_FAILURE");
 }
 
 export async function importScannerDriveBatches(env: NodeJS.ProcessEnv = process.env) {
@@ -109,8 +122,11 @@ export async function importScannerDriveBatches(env: NodeJS.ProcessEnv = process
  * recorded failures, and failures rotate oldest-first so a full backlog cannot
  * starve receipts beyond the per-run bound. */
 export function selectScannerReceiptMirrorsForRetry(receipts: readonly GtmScannerImportReceipt[], statuses: readonly GtmScannerReceiptMirrorStatus[], limit: number) {
-  const statusByReceipt = new Map(statuses.map((status) => [status.receiptId, status]));
-  return receipts.filter((receipt) => statusByReceipt.get(receipt.id)?.state !== "MIRRORED").sort((left, right) => {
+  const statusByReceipt = new Map(statuses.map((status) => [status.receiptId, normalizeScannerReceiptMirrorStatus(status)]));
+  return receipts.filter((receipt) => {
+    const state = statusByReceipt.get(receipt.id)?.state;
+    return state !== "MIRRORED" && state !== "PERMANENT_FAILURE";
+  }).sort((left, right) => {
     const leftStatus = statusByReceipt.get(left.id);
     const rightStatus = statusByReceipt.get(right.id);
     const priority = Number(Boolean(leftStatus)) - Number(Boolean(rightStatus));
@@ -127,13 +143,25 @@ export async function retryScannerDriveReceiptMirrors(env: NodeJS.ProcessEnv = p
   const folderId = env.GTM_SCANNER_DRIVE_FOLDER_ID?.trim() || SCANNER_DRIVE_FOLDER_ID;
   if (folderId !== SCANNER_DRIVE_FOLDER_ID) throw new Error("Scanner Drive folder configuration does not match the approved private folder.");
   const [receipts, statuses] = await Promise.all([listGtmScannerImportReceipts(), listGtmScannerReceiptMirrorStatuses()]);
-  const statusByReceipt = new Map(statuses.map((status) => [status.receiptId, status]));
-  const pendingReceiptCount = receipts.filter((receipt) => statusByReceipt.get(receipt.id)?.state !== "MIRRORED").length;
-  const selected = selectScannerReceiptMirrorsForRetry(receipts, statuses, scannerReceiptMirrorRetryLimit(env));
-  const token = await gcpToken();
-  const results: ScannerDriveImportFileResult[] = [];
-  for (const receipt of selected) results.push({ receipt, importedNow: false, mirror: await mirrorReceiptToDrive(receipt, folderId, token) });
-  return { folderId, totalReceipts: receipts.length, confirmedMirrors: receipts.length - pendingReceiptCount, pendingReceiptCount, attempted: results.length, deferred: Math.max(0, pendingReceiptCount - results.length), receipts: results };
+  const normalizedStatuses = statuses.map(normalizeScannerReceiptMirrorStatus);
+  const statusByReceipt = new Map(normalizedStatuses.map((status) => [status.receiptId, status]));
+  const terminalized = receipts.flatMap((receipt) => {
+    const original = statuses.find((status) => status.receiptId === receipt.id);
+    const normalized = statusByReceipt.get(receipt.id);
+    return original && normalized && original.state !== normalized.state
+      ? [{ receipt, importedNow: false, mirror: { state: "PERMANENT_FAILURE" as const, fileId: normalized.fileId, error: normalized.error } }]
+      : [];
+  });
+  const pendingReceipts = receipts.filter((receipt) => {
+    const state = statusByReceipt.get(receipt.id)?.state;
+    return state !== "MIRRORED" && state !== "PERMANENT_FAILURE";
+  });
+  const permanentFailureCount = receipts.filter((receipt) => statusByReceipt.get(receipt.id)?.state === "PERMANENT_FAILURE").length;
+  const selected = selectScannerReceiptMirrorsForRetry(receipts, normalizedStatuses, scannerReceiptMirrorRetryLimit(env));
+  const token = selected.length ? await gcpToken() : "";
+  const attempts: ScannerDriveImportFileResult[] = [];
+  for (const receipt of selected) attempts.push({ receipt, importedNow: false, mirror: await mirrorReceiptToDrive(receipt, folderId, token) });
+  return { folderId, totalReceipts: receipts.length, confirmedMirrors: receipts.filter((receipt) => statusByReceipt.get(receipt.id)?.state === "MIRRORED").length, permanentFailureCount, pendingReceiptCount: pendingReceipts.length, attempted: attempts.length, deferred: Math.max(0, pendingReceipts.length - attempts.length), reclassifiedPermanentFailures: terminalized.length, receipts: [...terminalized, ...attempts] };
 }
 
 export function scannerReceiptMirrorRetryLimit(env: NodeJS.ProcessEnv = process.env) {
@@ -320,7 +348,8 @@ export async function mirrorReceiptToDrive(receipt: GtmScannerImportReceipt, fol
     if (!created.id || created.name !== name || created.mimeType !== "application/json" || !created.parents?.includes(folderId)) throw new Error("Google Drive receipt mirror upload returned invalid metadata.");
     return { state: "MIRRORED", fileId: created.id, error: "" };
   } catch (error) {
-    return { state: "FAILED", fileId: "", error: error instanceof Error ? error.message : "Google Drive receipt mirror upload failed." };
+    const message = error instanceof Error ? error.message : "Google Drive receipt mirror upload failed.";
+    return { state: permanentScannerReceiptMirrorFailure(message) ? "PERMANENT_FAILURE" : "RETRYABLE_FAILURE", fileId: "", error: message };
   }
 }
 

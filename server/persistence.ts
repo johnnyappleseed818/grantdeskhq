@@ -1046,7 +1046,7 @@ export interface GtmScannerReceiptMirrorStatus {
   batchId: string;
   sourceFileId: string;
   contentHash: string;
-  state: "MIRRORED" | "FAILED";
+  state: "MIRRORED" | "RETRYABLE_FAILURE" | "PERMANENT_FAILURE" | "FAILED";
   fileId: string;
   error: string;
   attemptedAt: string;

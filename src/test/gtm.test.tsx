@@ -101,7 +101,7 @@ describe("GTM command center", () => {
 
   it("separates the executive overview from detailed canonical opportunities", () => {
     const model = canonicalModel([canonicalRecord(), canonicalRecord({ id: "partner-one", organization: "Example Accounting", organizationId: "org:example-accounting.com", organizationDomain: "example-accounting.com", segment: "PARTNER", contact: "Pat Partner", title: "Managing Partner", email: "pat@example-accounting.com", instantlyStatus: "IN_CAMPAIGN" })]);
-    const { rerender } = render(<GtmExecutiveOverview model={model} health={null} persisted={null} seo={{ published: 0, indexed: null, impressions: null, clicks: null, nextPublication: null, error: null }} />);
+    const { rerender } = render(<GtmExecutiveOverview model={model} gmail={null} seo={{ published: 0, indexed: null, impressions: null, clicks: null, nextPublication: null, error: null }} />);
     expect(screen.getByRole("heading", { name: /Demand, delivery, and blockers/i })).toBeInTheDocument();
     expect(screen.queryByText("Example Nonprofit")).not.toBeInTheDocument();
     rerender(<GtmOpportunityQueue model={model} />);

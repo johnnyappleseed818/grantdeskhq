@@ -73,6 +73,8 @@ describe("private ChatGPT grant-reporting tool projections", () => {
       const initialize = await fetch(endpoint, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "test", version: "1" } } }) });
       expect(initialize.status).toBe(200);
       expect(await initialize.json()).toMatchObject({ result: { protocolVersion: "2025-11-25", capabilities: { tools: { listChanged: false } } } });
+      const initialized = await fetch(endpoint, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized", params: {} }) });
+      expect(initialized.status).toBe(202);
       const listed = await fetch(endpoint, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list", params: {} }) });
       const manifest = await listed.json() as { result: { tools: Array<{ name: string; securitySchemes: unknown }> } };
       expect(manifest.result.tools.find((tool) => tool.name === "list_grant_reports")?.securitySchemes).toEqual([{ type: "oauth2", scopes: ["grantdeskhq.reports.read"] }]);

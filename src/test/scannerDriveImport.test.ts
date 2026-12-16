@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { scannerReceiptProjection, selectScannerReceiptMirrorsForRetry } from "../../server/scannerDriveImport.ts";
+import { normalizeScannerReceiptMirrorStatus, scannerReceiptProjection, selectScannerReceiptMirrorsForRetry } from "../../server/scannerDriveImport.ts";
 import type { GtmScannerImportReceipt, GtmScannerReceiptMirrorStatus } from "../../server/persistence.ts";
 import type { ChannelSeedRecord } from "../lib/gtmChannelSeeds.ts";
 
@@ -39,5 +39,11 @@ describe("scanner receipt mirror retry selection", () => {
       { receiptId: "failed-new", batchId: receipt.batchId, sourceFileId: receipt.sourceFileId, contentHash: receipt.contentHash, state: "FAILED", fileId: "", error: "quota", attemptedAt: "2026-12-14T00:00:00.000Z" }
     ];
     expect(selectScannerReceiptMirrorsForRetry(receipts, statuses, 3).map((item) => item.id)).toEqual(["unobserved", "failed-old", "failed-new"]);
+  });
+
+  it("terminalizes a proven Drive storage quota failure and never selects it for retry", () => {
+    const permanent = { receiptId: receipt.id, batchId: receipt.batchId, sourceFileId: receipt.sourceFileId, contentHash: receipt.contentHash, state: "FAILED" as const, fileId: "", error: "Google Drive receipt mirror upload failed (403; UNKNOWN; storageQuotaExceeded).", attemptedAt: "2026-12-16T13:20:00.000Z" };
+    expect(normalizeScannerReceiptMirrorStatus(permanent).state).toBe("PERMANENT_FAILURE");
+    expect(selectScannerReceiptMirrorsForRetry([receipt], [permanent], 1)).toEqual([]);
   });
 });

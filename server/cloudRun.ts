@@ -681,11 +681,14 @@ async function handleGtmScannerDriveImport(request: IncomingMessage, response: S
     }));
   }
   console.info(JSON.stringify({ event: "GTM_SCANNER_DRIVE_IMPORT", receiptCount: result.receipts.length, importedNow: result.receipts.filter((item) => item.importedNow).length, acceptedNow: result.receipts.filter((item) => item.importedNow).reduce((sum, item) => sum + item.receipt.accepted, 0), reconciledExisting: result.receipts.filter((item) => !item.importedNow).length, receiptMirrorPending, receipts: result.receipts.map((item) => ({ id: item.receipt.id, batchId: item.receipt.batchId, rowsSeen: item.receipt.rowsSeen || null, accepted: item.receipt.accepted, duplicate: item.receipt.duplicate, rejected: item.receipt.rejected, receiptKind: item.receipt.receiptKind || "IMPORT", importedNow: item.importedNow, mirrorState: item.mirror.state, mirrorFileId: item.mirror.fileId || "", mirrorError: item.mirror.error || "" })), timestamp: new Date().toISOString() }));
-  if (receiptMirrorPending) console.error(JSON.stringify({ event: "GTM_SCANNER_DRIVE_RECEIPT_MIRROR_ALERT", failed: result.receipts.filter((item) => item.mirror.state === "FAILED").length, statusPersistenceFailures: mirrorStatusPersistence.failed, timestamp: mirrorStatusPersistence.attemptedAt }));
+  const permanentMirrorFailures = result.receipts.filter((item) => item.mirror.state === "PERMANENT_FAILURE").length;
+  const receiptMirrorOperationalFailure = receiptMirrorPending || mirrorStatusPersistence.failed > 0;
+  if (permanentMirrorFailures) console.error(JSON.stringify({ event: "GTM_SCANNER_DRIVE_RECEIPT_MIRROR_PERMANENT_BLOCKER", permanentMirrorFailures, reason: "DRIVE_STORAGE_QUOTA", statusPersistenceFailures: mirrorStatusPersistence.failed, timestamp: mirrorStatusPersistence.attemptedAt }));
+  if (receiptMirrorOperationalFailure) console.error(JSON.stringify({ event: "GTM_SCANNER_DRIVE_RECEIPT_MIRROR_ALERT", retryableFailures: result.receipts.filter((item) => item.mirror.state === "RETRYABLE_FAILURE").length, statusPersistenceFailures: mirrorStatusPersistence.failed, timestamp: mirrorStatusPersistence.attemptedAt }));
   // Receipt export has its own bounded scheduler retry. A committed source
-  // batch must remain available to validation/enrichment even when Drive has
-  // no storage for its human-readable mirror.
-  return json(response, 200, { lifecycle: "DISCOVERED", providerCalls: 0, sends: 0, receiptMirrorPending, mirrorStatusPersistence, ...result });
+  // batch remains available to validation/enrichment even when Drive has no
+  // storage for its human-readable mirror.
+  return json(response, receiptMirrorOperationalFailure ? 503 : 200, { lifecycle: "DISCOVERED", providerCalls: 0, sends: 0, receiptMirrorPending, permanentMirrorFailures, receiptMirrorOperationalFailure, mirrorStatusPersistence, ...result });
 }
 
 /** Scheduler-only mirror retry. It reads immutable Firestore receipts and
@@ -698,8 +701,9 @@ async function handleGtmScannerDriveReceiptRetry(request: IncomingMessage, respo
   const receiptMirrorRetryRequired = scannerReceiptMirrorRetryRequired(result.receipts) || result.deferred > 0;
   const mirrorStatusPersistence = await persistScannerReceiptMirrorStatuses(result.receipts);
   const receiptMirrorOperationalFailure = receiptMirrorRetryRequired || mirrorStatusPersistence.failed > 0;
-  if (receiptMirrorOperationalFailure) console.error(JSON.stringify({ event: "GTM_SCANNER_DRIVE_RECEIPT_MIRROR_ALERT", failed: result.receipts.filter((item) => item.mirror.state === "FAILED").length, statusPersistenceFailures: mirrorStatusPersistence.failed, timestamp: mirrorStatusPersistence.attemptedAt }));
-  console.info(JSON.stringify({ event: "GTM_SCANNER_DRIVE_RECEIPT_MIRROR", totalReceipts: result.totalReceipts, confirmedMirrors: result.confirmedMirrors, pendingReceiptCount: result.pendingReceiptCount, attempted: result.attempted, deferred: result.deferred, receiptMirrorRetryRequired, receipts: result.receipts.map((item) => ({ id: item.receipt.id, mirrorState: item.mirror.state, mirrorError: item.mirror.error || "" })), timestamp: new Date().toISOString() }));
+  if (result.permanentFailureCount || result.reclassifiedPermanentFailures) console.error(JSON.stringify({ event: "GTM_SCANNER_DRIVE_RECEIPT_MIRROR_PERMANENT_BLOCKER", permanentFailureCount: result.permanentFailureCount, reclassifiedPermanentFailures: result.reclassifiedPermanentFailures, reason: "DRIVE_STORAGE_QUOTA", timestamp: mirrorStatusPersistence.attemptedAt }));
+  if (receiptMirrorOperationalFailure) console.error(JSON.stringify({ event: "GTM_SCANNER_DRIVE_RECEIPT_MIRROR_ALERT", retryableFailures: result.receipts.filter((item) => item.mirror.state === "RETRYABLE_FAILURE").length, statusPersistenceFailures: mirrorStatusPersistence.failed, timestamp: mirrorStatusPersistence.attemptedAt }));
+  console.info(JSON.stringify({ event: "GTM_SCANNER_DRIVE_RECEIPT_MIRROR", totalReceipts: result.totalReceipts, confirmedMirrors: result.confirmedMirrors, permanentFailureCount: result.permanentFailureCount, pendingReceiptCount: result.pendingReceiptCount, attempted: result.attempted, deferred: result.deferred, reclassifiedPermanentFailures: result.reclassifiedPermanentFailures, receiptMirrorRetryRequired, receipts: result.receipts.map((item) => ({ id: item.receipt.id, mirrorState: item.mirror.state, mirrorError: item.mirror.error || "" })), timestamp: new Date().toISOString() }));
   return json(response, receiptMirrorOperationalFailure ? 503 : 200, { lifecycle: "RECEIPT_MIRROR", providerCalls: 0, sends: 0, receiptMirrorRetryRequired, receiptMirrorOperationalFailure, mirrorStatusPersistence, ...result });
 }
 
@@ -727,11 +731,23 @@ async function handleGtmScannerDriveValidation(request: IncomingMessage, respons
   return json(response, 200, { lifecycle: "EVIDENCE_VALIDATION", providerCalls: result.validated, sends: 0, ...result });
 }
 
+/** Authoritative, read-only receipt lookup. A founder uses normal GTM admin
+ * authentication; the production scanner uses the same verified scheduler
+ * identity as import and validation. Neither caller can alter a receipt. */
 async function handleGtmScannerImportReceipts(request: IncomingMessage, response: ServerResponse) {
   if (request.method !== "GET") return json(response, 405, { error: "Method not allowed." });
-  requireGtmAdmin(await requireUser(request));
-  const [receipts, mirrorStatuses] = await Promise.all([listGtmScannerImportReceipts(), listGtmScannerReceiptMirrorStatuses()]);
-  return json(response, 200, { receipts, mirrorStatuses });
+  const schedulerAuthenticated = Boolean(request.headers["x-grantdesk-gtm-scheduler"] || request.headers["x-cloudscheduler"]);
+  if (schedulerAuthenticated) await requireGtmScheduler(request);
+  else requireGtmAdmin(await requireUser(request));
+  const query = new URL(request.url || "/", "https://grantdeskhq.local").searchParams;
+  const batchId = String(query.get("batchId") || "").trim();
+  if (batchId && !/^[A-Za-z0-9_-]{8,160}$/.test(batchId)) return json(response, 400, { error: "batchId must be a safe immutable scanner batch identifier." });
+  const [allReceipts, allMirrorStatuses, channelSeeds, dailySocial] = await Promise.all([listGtmScannerImportReceipts(), listGtmScannerReceiptMirrorStatuses(), listGtmChannelSeeds(), readGtmDailyScan()]);
+  const receipts = batchId ? allReceipts.filter((receipt) => receipt.batchId === batchId) : allReceipts;
+  const receiptIds = new Set(receipts.map((receipt) => receipt.id));
+  const mirrorStatuses = allMirrorStatuses.filter((status) => receiptIds.has(status.receiptId));
+  const projected = scannerReceiptProjection(receipts, channelSeeds, dailySocial?.items || [], batchId);
+  return json(response, 200, { authority: "FIRESTORE_IMMUTABLE_RECEIPTS", access: schedulerAuthenticated ? "SCHEDULER_READ_ONLY" : "OWNER_READ_ONLY", receipts: schedulerAuthenticated ? projected : receipts, mirrorStatuses });
 }
 
 async function handleGtmChannelSeedEnrichReconcile(request: IncomingMessage, response: ServerResponse) {

@@ -199,7 +199,7 @@ IFS= read -r -s client_secret
 printf "\n" >&2
 printf "Accurate business postal address for every outreach message: " >&2
 IFS= read -r postal_address
-printf "Approved Gmail first-touch limit per business day (1-500): " >&2
+printf "Approved Gmail first-touch limit per business day (1-30): " >&2
 IFS= read -r daily_limit
 
 if [[ ! "$client_id" =~ ^[0-9A-Za-z._-]+\.apps\.googleusercontent\.com$ ]]; then
@@ -214,8 +214,8 @@ if [[ -z "${postal_address//[[:space:]]/}" ]]; then
   echo "An accurate business postal address is required for compliant outreach." >&2
   exit 2
 fi
-if [[ ! "$daily_limit" =~ ^[1-9][0-9]{0,2}$ ]] || (( daily_limit > 500 )); then
-  echo "The approved daily first-touch limit must be an integer from 1 through 500." >&2
+if [[ ! "$daily_limit" =~ ^[1-9][0-9]{0,2}$ ]] || (( daily_limit > 30 )); then
+  echo "The approved daily first-touch limit must be an integer from 1 through 30." >&2
   exit 2
 fi
 

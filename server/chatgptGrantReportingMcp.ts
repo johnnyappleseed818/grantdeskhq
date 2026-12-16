@@ -228,6 +228,14 @@ export async function handleGrantReportingMcp(request: IncomingMessage, response
     const protocolVersion = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05", "2024-10-07"].includes(requested) ? requested : "2025-11-25";
     return mcpJson(response, 200, { jsonrpc: "2.0", id: (body as { id?: unknown }).id ?? null, result: { protocolVersion, capabilities: { tools: { listChanged: false } }, serverInfo: { name: "grantdeskhq-grant-reporting", version: "0.2.0" }, instructions: "GrantDeskHQ reporting tools require OAuth. Link a GrantDeskHQ account before calling a tool." } });
   }
+  // In stateless Streamable HTTP, initialization is acknowledged on its own
+  // request. Do not create and immediately close a new transport for the
+  // follow-up notification; doing so is the Cloud Shell closure failure.
+  if (body && typeof body === "object" && (body as { method?: unknown }).method === "notifications/initialized") {
+    response.writeHead(202);
+    response.end();
+    return;
+  }
   // OAuth discovery must happen before ChatGPT owns a user access token. The
   // SDK's current registerTool serialization omits securitySchemes, so serve
   // the standards-required, non-sensitive tool manifest directly here.
