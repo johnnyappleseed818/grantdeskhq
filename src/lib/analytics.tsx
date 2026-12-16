@@ -12,9 +12,9 @@ const queuedAnalyticsEvents: Array<[AnalyticsEventName, AnalyticsEventProperties
 
 type AnalyticsConsent = "granted" | "denied";
 type ClarityFunction = ((...args: unknown[]) => void) & { q?: unknown[][] };
-export type AnalyticsEventName = "free_first_report_click" | "signup_start" | "signup_complete" | "report_started" | "award_uploaded" | "report_generated" | "pricing_view" | "checkout_started" | "subscription_started" | "contact_opened" | "feedback_started" | "feedback_submitted";
+export type AnalyticsEventName = "free_first_report_click" | "signup_start" | "signup_complete" | "report_started" | "award_uploaded" | "report_generated" | "pricing_view" | "checkout_started" | "subscription_started" | "contact_opened" | "feedback_started" | "feedback_submitted" | "partner_path_opened" | "partner_contact_click";
 type AnalyticsEventProperties = {
-  surface?: "header" | "footer" | "pricing" | "resources" | "account" | "assessment" | "contact" | "workspace";
+  surface?: "header" | "footer" | "pricing" | "resources" | "account" | "assessment" | "contact" | "workspace" | "partner";
   page_type?: "pricing";
   plan_key?: "starter" | "growth" | "agency";
 };

@@ -11,6 +11,7 @@ const marketingLinks = [
   ["How It Works", "/#how-it-works"],
   ["Sample Output", "/sample-report"],
   ["Resources", "/resources"],
+  ["Partners", "/partners"],
   ["Security & FAQ", "/#security-faq"],
   ["Pricing", "/pricing"],
   ["Contact Us", "/contact"]
@@ -105,6 +106,7 @@ export function SiteLayout() {
               <Link to="/sample-report">Synthetic sample report</Link>
               <Link to="/pricing">Pricing</Link>
               <Link to="/resources">Resources</Link>
+              <Link to="/partners">Partners</Link>
               <Link to="/blog">Grant reporting field guide</Link>
               <Link to={user ? "/workspace" : "/login"}>{user ? "My workspace" : "Account sign in"}</Link>
               {user && <Link to="/account">Account settings &amp; billing</Link>}

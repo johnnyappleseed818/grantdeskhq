@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { scannerReceiptProjection } from "../../server/scannerDriveImport.ts";
-import type { GtmScannerImportReceipt } from "../../server/persistence.ts";
+import { scannerReceiptProjection, selectScannerReceiptMirrorsForRetry } from "../../server/scannerDriveImport.ts";
+import type { GtmScannerImportReceipt, GtmScannerReceiptMirrorStatus } from "../../server/persistence.ts";
 import type { ChannelSeedRecord } from "../lib/gtmChannelSeeds.ts";
 
 const receipt: GtmScannerImportReceipt = {
@@ -22,5 +22,22 @@ describe("scanner receipt reporting projection", () => {
     expect(projected.socialOutcomes).toEqual([{ sourceRecordKey: "social-accepted", socialRecordId: "signal-1", platform: "reddit", state: "SKIPPED" }]);
     expect(projected.socialRejections).toEqual([{ sourceRecordKey: "social-rejected", reason: "UNSUPPORTED_SOCIAL_PLATFORM" }]);
     expect(JSON.stringify(projected)).not.toMatch(/email|sourceUrl|organizationName/i);
+  });
+});
+
+describe("scanner receipt mirror retry selection", () => {
+  it("prioritizes unobserved receipts, retries failures oldest-first, and never replays confirmed mirrors", () => {
+    const receipts = [
+      { ...receipt, id: "confirmed", processedAt: "2026-12-10T00:00:00.000Z" },
+      { ...receipt, id: "failed-old", processedAt: "2026-12-11T00:00:00.000Z" },
+      { ...receipt, id: "failed-new", processedAt: "2026-12-12T00:00:00.000Z" },
+      { ...receipt, id: "unobserved", processedAt: "2026-12-13T00:00:00.000Z" }
+    ];
+    const statuses: GtmScannerReceiptMirrorStatus[] = [
+      { receiptId: "confirmed", batchId: receipt.batchId, sourceFileId: receipt.sourceFileId, contentHash: receipt.contentHash, state: "MIRRORED", fileId: "drive-confirmed", error: "", attemptedAt: "2026-12-12T00:00:00.000Z" },
+      { receiptId: "failed-old", batchId: receipt.batchId, sourceFileId: receipt.sourceFileId, contentHash: receipt.contentHash, state: "FAILED", fileId: "", error: "quota", attemptedAt: "2026-12-13T00:00:00.000Z" },
+      { receiptId: "failed-new", batchId: receipt.batchId, sourceFileId: receipt.sourceFileId, contentHash: receipt.contentHash, state: "FAILED", fileId: "", error: "quota", attemptedAt: "2026-12-14T00:00:00.000Z" }
+    ];
+    expect(selectScannerReceiptMirrorsForRetry(receipts, statuses, 3).map((item) => item.id)).toEqual(["unobserved", "failed-old", "failed-new"]);
   });
 });

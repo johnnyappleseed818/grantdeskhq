@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { importGtmChannelSeeds, listGtmChannelSeeds, listGtmScannerImportReceipts, readGtmDailyScan, readGtmScannerImportReceipt, saveGtmDailyScan, saveGtmScannerImportReceipt, gcpToken, type GtmScannerImportReceipt } from "./persistence.ts";
+import { importGtmChannelSeeds, listGtmChannelSeeds, listGtmScannerImportReceipts, listGtmScannerReceiptMirrorStatuses, readGtmDailyScan, readGtmScannerImportReceipt, saveGtmDailyScan, saveGtmScannerImportReceipt, gcpToken, type GtmScannerImportReceipt, type GtmScannerReceiptMirrorStatus } from "./persistence.ts";
 import { scannerLeadFeedToChannelSeeds, scannerSocialResearchToSignals, socialSignalToChannelSeed, type ChannelSeedRecord, type ScannerLeadFeedRecord, type ScannerSocialResearchRecord } from "../src/lib/gtmChannelSeeds.ts";
 import type { DailySocialSignal } from "../src/lib/gtm.ts";
 
@@ -105,6 +105,20 @@ export async function importScannerDriveBatches(env: NodeJS.ProcessEnv = process
   return { folderId, receipts };
 }
 
+/** Selects only unconfirmed receipt mirrors. Missing status is processed before
+ * recorded failures, and failures rotate oldest-first so a full backlog cannot
+ * starve receipts beyond the per-run bound. */
+export function selectScannerReceiptMirrorsForRetry(receipts: readonly GtmScannerImportReceipt[], statuses: readonly GtmScannerReceiptMirrorStatus[], limit: number) {
+  const statusByReceipt = new Map(statuses.map((status) => [status.receiptId, status]));
+  return receipts.filter((receipt) => statusByReceipt.get(receipt.id)?.state !== "MIRRORED").sort((left, right) => {
+    const leftStatus = statusByReceipt.get(left.id);
+    const rightStatus = statusByReceipt.get(right.id);
+    const priority = Number(Boolean(leftStatus)) - Number(Boolean(rightStatus));
+    if (priority) return priority;
+    return (leftStatus?.attemptedAt || left.processedAt).localeCompare(rightStatus?.attemptedAt || right.processedAt);
+  }).slice(0, Math.max(1, limit));
+}
+
 /** Receipt export is intentionally independent of scanner import. The durable
  * Firestore receipt is the authority; this bounded retry only checks or creates
  * its deterministic Drive mirror and cannot reinsert candidates or touch a
@@ -112,13 +126,14 @@ export async function importScannerDriveBatches(env: NodeJS.ProcessEnv = process
 export async function retryScannerDriveReceiptMirrors(env: NodeJS.ProcessEnv = process.env) {
   const folderId = env.GTM_SCANNER_DRIVE_FOLDER_ID?.trim() || SCANNER_DRIVE_FOLDER_ID;
   if (folderId !== SCANNER_DRIVE_FOLDER_ID) throw new Error("Scanner Drive folder configuration does not match the approved private folder.");
-  const receipts = await listGtmScannerImportReceipts();
-  const limit = scannerReceiptMirrorRetryLimit(env);
-  const selected = receipts.slice(0, limit);
+  const [receipts, statuses] = await Promise.all([listGtmScannerImportReceipts(), listGtmScannerReceiptMirrorStatuses()]);
+  const statusByReceipt = new Map(statuses.map((status) => [status.receiptId, status]));
+  const pendingReceiptCount = receipts.filter((receipt) => statusByReceipt.get(receipt.id)?.state !== "MIRRORED").length;
+  const selected = selectScannerReceiptMirrorsForRetry(receipts, statuses, scannerReceiptMirrorRetryLimit(env));
   const token = await gcpToken();
   const results: ScannerDriveImportFileResult[] = [];
   for (const receipt of selected) results.push({ receipt, importedNow: false, mirror: await mirrorReceiptToDrive(receipt, folderId, token) });
-  return { folderId, totalReceipts: receipts.length, attempted: results.length, deferred: Math.max(0, receipts.length - results.length), receipts: results };
+  return { folderId, totalReceipts: receipts.length, confirmedMirrors: receipts.length - pendingReceiptCount, pendingReceiptCount, attempted: results.length, deferred: Math.max(0, pendingReceiptCount - results.length), receipts: results };
 }
 
 export function scannerReceiptMirrorRetryLimit(env: NodeJS.ProcessEnv = process.env) {

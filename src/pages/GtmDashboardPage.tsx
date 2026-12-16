@@ -52,6 +52,7 @@ type GtmTokenProvider = (forceRefresh?: boolean) => Promise<string>;
 type GtmRequest = <T>(path: string, token: string, init?: RequestInit) => Promise<T>;
 type InstantlyHealth = { status: string; integrationEnabled: boolean; apiKeyConfigured: boolean; webhookSecretConfigured: boolean; outboundEnabled: boolean; autoHandoffEnabled: boolean; directEnabled: boolean; partnerEnabled: boolean; firstTouchLinkEnabled: boolean; eventSyncMode: "POLLING" | "WEBHOOKS"; webhookSubscription: string; mappings: { directList: boolean; partnerList: boolean; directCampaign: boolean; partnerCampaign: boolean } };
 type InstantlyPersistedStatus = { lastSuccessfulSync?: string; reconciliation?: string; pollingCadence?: string; replyContent?: string; polledRecords?: number; errors?: string[] };
+type ScannerReceiptHealth = { receipts: Array<{ id: string; batchId: string; accepted: number; duplicate: number; rejected: number; processedAt: string }>; mirrorStatuses: Array<{ receiptId: string; state: "MIRRORED" | "FAILED"; fileId: string; error: string; attemptedAt: string }> };
 
 const STORAGE_KEY = "grantdeskhq:gtm-stages:v1";
 
@@ -96,6 +97,8 @@ export function GtmDashboardContent({ dailySignalToken, initialDailyScan = null,
   const [contentError, setContentError] = useState("");
   const [contentPending, setContentPending] = useState<string | null>(null);
   const [instantly, setInstantly] = useState<{ health: InstantlyHealth; persisted: InstantlyPersistedStatus | null } | null>(null);
+  const [scannerReceiptHealth, setScannerReceiptHealth] = useState<ScannerReceiptHealth | null>(null);
+  const [scannerReceiptError, setScannerReceiptError] = useState("");
   const [signalsLoading, setSignalsLoading] = useState(Boolean(dailySignalToken));
   const [signalsError, setSignalsError] = useState("");
   const [socialReviewError, setSocialReviewError] = useState("");
@@ -103,6 +106,16 @@ export function GtmDashboardContent({ dailySignalToken, initialDailyScan = null,
   const [outreach, setOutreach] = useState<OutreachRecord[]>(confirmedHumanOutreach);
   const [outreachFilter, setOutreachFilter] = useState<OutreachFilter>("all");
   const [outreachQuery, setOutreachQuery] = useState("");
+
+  useEffect(() => {
+    if (!dailySignalToken) return;
+    let active = true;
+    requestGtmWithFreshToken<ScannerReceiptHealth>(dailySignalToken, "/api/gtm/scanner-imports")
+      .then((body) => { if (active) { setScannerReceiptHealth(body); setScannerReceiptError(""); } })
+      .catch(() => { if (active) setScannerReceiptError("Scanner receipt health could not be loaded."); });
+    return () => { active = false; };
+  }, [dailySignalToken]);
+
 
   useEffect(() => {
     if (!dailySignalToken) return;
@@ -138,6 +151,8 @@ export function GtmDashboardContent({ dailySignalToken, initialDailyScan = null,
     return () => { active = false; };
   }, [dailySignalToken]);
 
+
+
   useEffect(() => {
     if (!dailySignalToken) return;
     let active = true;
@@ -146,6 +161,8 @@ export function GtmDashboardContent({ dailySignalToken, initialDailyScan = null,
       .catch(() => { /* System Health remains truthful: unavailable is not inferred as healthy. */ });
     return () => { active = false; };
   }, [dailySignalToken]);
+
+
 
   useEffect(() => {
     if (!dailySignalToken) return;
@@ -159,12 +176,16 @@ export function GtmDashboardContent({ dailySignalToken, initialDailyScan = null,
     return () => { active = false; };
   }, [dailySignalToken, canonicalRetry]);
 
+
+
   useEffect(() => {
     if (!dailySignalToken) return;
     let active = true;
     dailySignalToken().then((idToken) => apiRequest<{ outreach: OutreachRecord[] }>("/api/gtm/outreach", idToken)).then((body) => { if (active && body.outreach.length) setOutreach(body.outreach); }).catch(() => { /* Retain the factual local no-data fallback. */ });
     return () => { active = false; };
   }, [dailySignalToken]);
+
+
 
   useEffect(() => {
     try { localStorage.setItem(STORAGE_KEY, JSON.stringify(stages)); } catch { /* Browser storage can be unavailable. */ }
@@ -291,7 +312,7 @@ export function GtmDashboardContent({ dailySignalToken, initialDailyScan = null,
       {activeTab === "social" && <SocialQueuePanel scan={dailyScan} onReview={reviewSocial} pendingId={socialReviewPending} error={socialReviewError} />}
       {activeTab === "seo" && <SeoQueuePanel state={searchConsole} content={contentEngine} error={contentError} pendingId={contentPending} onUpdate={updateContent} />}
       {activeTab === "feedback" && <FeedbackPanel />}
-      {activeTab === "system-health" && <>{canonicalRuntime ? <GtmExecutiveOverview model={canonical} health={instantly?.health || null} persisted={instantly?.persisted || null} seo={seoSummary(searchConsole, contentEngine)} /> : <OverviewPanel overview={overview} inMain />}<div className="mt-8"><InstantlyHealthPanel health={instantly?.health || null} persisted={instantly?.persisted || null} /></div><div className="mt-8"><SignalsPanel dailyScan={dailyScan} directDiscovery={directDiscovery} loading={signalsLoading} error={signalsError} /></div><div className="mt-8"><SourcesPanel dailyScan={dailyScan} directDiscovery={directDiscovery} /></div><div className="mt-8"><AccuracyPanel /></div></>}
+      {activeTab === "system-health" && <>{canonicalRuntime ? <GtmExecutiveOverview model={canonical} health={instantly?.health || null} persisted={instantly?.persisted || null} seo={seoSummary(searchConsole, contentEngine)} /> : <OverviewPanel overview={overview} inMain />}<div className="mt-8"><InstantlyHealthPanel health={instantly?.health || null} persisted={instantly?.persisted || null} /></div><div className="mt-8"><ScannerReceiptMirrorPanel health={scannerReceiptHealth} error={scannerReceiptError} /></div><div className="mt-8"><SignalsPanel dailyScan={dailyScan} directDiscovery={directDiscovery} loading={signalsLoading} error={signalsError} /></div><div className="mt-8"><SourcesPanel dailyScan={dailyScan} directDiscovery={directDiscovery} /></div><div className="mt-8"><AccuracyPanel /></div></>}
     </div>
   </div>;
 }
@@ -311,6 +332,19 @@ function seoSummary(state: SearchConsoleState | null, content: ContentEngineStat
 function InstantlyHealthPanel({ health, persisted }: { health: InstantlyHealth | null; persisted: InstantlyPersistedStatus | null }) {
   return <section className="panel" aria-label="Instantly integration health"><div className="panel-heading"><div><p className="eyebrow">Outbound delivery integration</p><h3>Instantly</h3></div><span className={`status-badge ${health?.apiKeyConfigured ? "status-info" : "status-neutral"}`}>{health?.status || "UNAVAILABLE"}</span></div>{!health ? <p>Instantly health could not be read. No delivery state is assumed.</p> : <div className="grid gap-3 text-sm sm:grid-cols-2"><p>API credential: <strong>{health.apiKeyConfigured ? "configured" : "not configured"}</strong></p><p>Event sync: <strong>{health.eventSyncMode}</strong></p><p>Webhooks: <strong>{health.webhookSubscription === "NOT_AVAILABLE_ON_CURRENT_PLAN_OPTIONAL" ? "optional — not available on current plan" : health.webhookSubscription}</strong></p><p>Last reconciliation: <strong>{persisted?.lastSuccessfulSync ? formatHistoryDate(persisted.lastSuccessfulSync) : "not yet recorded"}</strong></p><p>Outbound: <strong>{health.outboundEnabled ? "enabled" : "disabled"}</strong></p><p>Automatic handoff: <strong>{health.autoHandoffEnabled ? "enabled" : "disabled"}</strong></p><p>Reply content: <strong>{persisted?.replyContent === "AVAILABLE" ? "available" : "optional emails:read scope"}</strong></p><p>Polling cadence: <strong>{persisted?.pollingCadence || "hourly when live"}</strong></p></div>}<p className="mt-3 text-sm text-slate-600">Polling is the normal event-sync path on the current plan. GrantDeskHQ stages only eligible, uncontacted records; Instantly owns sequences and inbox handling when explicitly enabled.</p></section>;
 }
+
+function ScannerReceiptMirrorPanel({ health, error }: { health: ScannerReceiptHealth | null; error: string }) {
+  const receipts = health?.receipts || [];
+  const statuses = health?.mirrorStatuses || [];
+  const statusByReceipt = new Map(statuses.map((status) => [status.receiptId, status]));
+  const failed = statuses.filter((status) => status.state === "FAILED");
+  const withoutStatus = receipts.filter((receipt) => !statusByReceipt.has(receipt.id));
+  const latest = [...statuses].sort((left, right) => right.attemptedAt.localeCompare(left.attemptedAt))[0] || null;
+  const attention = failed.length > 0 || withoutStatus.length > 0;
+  const latestError = failed.sort((left, right) => right.attemptedAt.localeCompare(left.attemptedAt))[0]?.error || "";
+  return <section className="panel" aria-label="Daily lead-feed receipt mirror health"><div className="panel-heading"><div><p className="eyebrow">Private operational evidence</p><h3>Daily lead-feed receipt mirror</h3></div><span className={`status-badge ${attention ? "status-blocked" : "status-success"}`}>{health ? attention ? "ATTENTION" : "MIRRORED" : "UNAVAILABLE"}</span></div>{!health ? <p>{error || "Scanner receipt health has not loaded. No delivery state is assumed."}</p> : <><div className="gtm-automation-metrics"><article><strong>{receipts.length}</strong><span>durable receipts</span></article><article><strong>{statuses.filter((status) => status.state === "MIRRORED").length}</strong><span>mirrored</span></article><article><strong>{failed.length}</strong><span>mirror failures</span></article><article><strong>{withoutStatus.length}</strong><span>status pending</span></article></div><p className="mt-3 text-sm text-slate-600">Last mirror attempt: <strong>{latest ? formatHistoryDate(latest.attemptedAt) : "not yet recorded"}</strong>. Receipt records are immutable; a Drive failure cannot re-import, enrich, or send a candidate.</p>{attention && <div className="compiler-error mt-3" role="alert"><AlertCircle aria-hidden="true" />{latestError || "Some receipts have no persisted mirror result yet. The retry scheduler remains responsible for delivery."}</div>}</>}</section>;
+}
+
 
 function FounderOverview({ records, overview, onOpenOutreach, onOpenFeedback }: { records: OutreachRecord[]; overview: GtmOverview | null; onOpenOutreach(): void; onOpenFeedback(): void }) {
   const metrics = summarizeOutreach(records);

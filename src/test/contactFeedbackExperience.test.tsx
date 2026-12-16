@@ -25,13 +25,13 @@ describe("contact and feedback experience", () => {
     mocks.track.mockReset();
   });
 
-  it("submits the labelled public form only to the feedback API and shows the unconfigured notification boundary", async () => {
-    const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ submitted: true, notificationStatus: "NOT_CONFIGURED" }) });
+  it("submits the labelled public form only to the feedback API and shows the durable in-app review boundary", async () => {
+    const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ submitted: true, notificationStatus: "IN_APP_UNREAD" }) });
     vi.stubGlobal("fetch", fetchMock);
     render(<MemoryRouter initialEntries={["/contact"]}><ContactFeedbackPage /></MemoryRouter>);
 
-    expect(screen.getByRole("heading", { name: "we'd love to hear from you" })).toBeInTheDocument();
-    const form = screen.getByRole("button", { name: "Submit feedback" }).closest("form")!;
+    expect(screen.getByRole("heading", { name: "We'd love to hear from you." })).toBeInTheDocument();
+    const form = screen.getByRole("button", { name: "Submit inquiry" }).closest("form")!;
     fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Avery Grant" } });
     fireEvent.change(screen.getByLabelText("Email"), { target: { value: "avery@example.org" } });
     fireEvent.change(screen.getByLabelText("What can we help with?"), { target: { value: "PRODUCT_FEEDBACK" } });
@@ -40,20 +40,20 @@ describe("contact and feedback experience", () => {
 
     await waitFor(() => expect(fetchMock).toHaveBeenCalledWith("/api/feedback", expect.objectContaining({ method: "POST" })));
     expect(JSON.parse(String(fetchMock.mock.calls[0][1].body))).toMatchObject({ sourcePage: "/contact", website: "" });
-    expect(await screen.findByText(/notifications are not configured/i)).toBeInTheDocument();
+    expect(await screen.findByText(/does not depend on email delivery/i)).toBeInTheDocument();
     vi.unstubAllGlobals();
   });
 
   it("renders persisted feedback in the authenticated GTM review surface", async () => {
     mocks.auth.user = { displayName: "GTM Admin", email: "admin@example.org" };
     mocks.apiRequest.mockResolvedValue({ feedback: [{
-      id: "feedback_0123456789abcdef0123456789abcdef", createdAt: "2026-08-17T12:00:00.000Z", userId: "uid", name: "Avery Grant", email: "avery@example.org", organization: "Example Community Action", category: "PRODUCT_FEEDBACK", message: "The evidence review workflow is helpful.", sourcePage: "/contact", status: "NEW", adminNotes: "", linkedCustomerId: null, notificationStatus: "NOT_CONFIGURED"
+      id: "feedback_0123456789abcdef0123456789abcdef", createdAt: "2026-08-17T12:00:00.000Z", userId: "uid", name: "Avery Grant", email: "avery@example.org", organization: "Example Community Action", category: "PRODUCT_FEEDBACK", message: "The evidence review workflow is helpful.", sourcePage: "/contact", status: "NEW", adminNotes: "", linkedCustomerId: null, notificationStatus: "IN_APP_UNREAD"
     }] });
     render(<MemoryRouter><GtmFeedbackPage /></MemoryRouter>);
 
     expect(await screen.findByRole("heading", { name: "Contact and feedback review" })).toBeInTheDocument();
     expect(screen.getByText("Avery Grant · avery@example.org · Example Community Action")).toBeInTheDocument();
-    expect(screen.getByText("NOT CONFIGURED")).toBeInTheDocument();
+    expect(screen.getByText("IN APP UNREAD")).toBeInTheDocument();
     expect(mocks.apiRequest).toHaveBeenCalledWith("/api/gtm/feedback", "test-token");
   });
 
@@ -63,7 +63,7 @@ describe("contact and feedback experience", () => {
     const styles = fs.readFileSync(path.resolve("styles.css"), "utf8");
     expect(server).toContain('if (url.pathname === "/api/feedback") return await handleFeedback');
     expect(server).toContain("requireGtmAdmin(await requireUser(request))");
-    expect(server).toContain('notificationStatus: "NOT_CONFIGURED"');
+    expect(server).toContain('notificationStatus: "IN_APP_UNREAD"');
     expect(server).toContain('if (request.method !== "PATCH")');
     expect(server).toContain("requireGtmAdmin(await requireUser(request))");
     expect(server).toContain("reconcileGtmOutreachLedger");

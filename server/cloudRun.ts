@@ -52,9 +52,9 @@ import { evaluateIncidentClosureEvidence, findHistoricalClosureCandidate } from 
 import { ambiguousProviderOutcomePrerequisites, hasPersistedQuarantineIdentity, hasUnattributedReservationQuarantineIdentity, selectAmbiguousProviderOutcomeReservations } from "./ambiguousHandoffResolution.ts";
 import { channelSeedManifest, discoveredAwardToChannelSeed, discoveredOpportunityToChannelSeed, discoveredPartnerToChannelSeed, socialSignalToChannelSeed } from "../src/lib/gtmChannelSeeds.ts";
 import { enrichChannelSeedsWithInstantly, reconcileChannelSeedEnrichment, summarizeChannelSeedLifecycle } from "./gtmChannelSeedEnrichment.ts";
-import { importScannerDriveBatches, retryScannerDriveReceiptMirrors, scannerReceiptMirrorRetryRequired, scannerReceiptProjection } from "./scannerDriveImport.ts";
+import { importScannerDriveBatches, retryScannerDriveReceiptMirrors, scannerReceiptMirrorRetryRequired, scannerReceiptProjection, type ScannerDriveImportFileResult } from "./scannerDriveImport.ts";
 import { createOrReadScannerDirectRecoveryCohort, validateScannerSourceSeedsWithScrapeGraph } from "./scannerScrapeGraphValidation.ts";
-import { listGtmScannerImportReceipts } from "./persistence.ts";
+import { listGtmScannerImportReceipts, listGtmScannerReceiptMirrorStatuses, saveGtmScannerReceiptMirrorStatus } from "./persistence.ts";
 import { handleGrantReportingMcp } from "./chatgptGrantReportingMcp.ts";
 import { approveGrantReportingMcpAuthorization, exchangeGrantReportingMcpToken, grantReportingMcpAuthorizationMetadata, grantReportingMcpResourceMetadata, grantReportingMcpUserInfo, registerGrantReportingMcpClient } from "./chatgptGrantReportingOAuth.ts";
 
@@ -87,6 +87,7 @@ const clientApplicationRoutes = new Set([
   "/internal/reliability",
   "/login",
   "/oauth/authorize",
+  "/partners",
   "/pilot",
   "/privacy",
   "/readiness",
@@ -494,12 +495,31 @@ async function handleGtmChannelSeedEnrich(request: IncomingMessage, response: Se
   console.info(JSON.stringify({ event: "GTM_CHANNEL_SEED_ENRICHMENT", provider, segment: result.segment, selected: result.selected, previewCount: result.previewCount, verifiedContacts: provider === "hunter" || provider.startsWith("scrapegraphai") ? result.submitted : null, pendingVerification: "pendingVerification" in result ? result.pendingVerification : null, noPublishedContact: "noPublishedContact" in result ? result.noPublishedContact : null, submitted: result.submitted, resourceIdPresent: Boolean(result.resourceId), blocked: result.blocked, timestamp: new Date().toISOString() }));
   return json(response, 200, result);
 }
+async function persistScannerReceiptMirrorStatuses(items: readonly ScannerDriveImportFileResult[]) {
+  const attemptedAt = new Date().toISOString();
+  const settled = await Promise.allSettled(items.map(({ receipt, mirror }) => saveGtmScannerReceiptMirrorStatus({
+    receiptId: receipt.id,
+    batchId: receipt.batchId,
+    sourceFileId: receipt.sourceFileId,
+    contentHash: receipt.contentHash,
+    state: mirror.state,
+    fileId: mirror.fileId,
+    error: mirror.error,
+    attemptedAt
+  })));
+  const failed = settled.filter((result) => result.status === "rejected").length;
+  if (failed) console.error(JSON.stringify({ event: "GTM_SCANNER_DRIVE_RECEIPT_MIRROR_STATUS_PERSISTENCE_FAILED", attempted: items.length, failed, timestamp: attemptedAt }));
+  return { attemptedAt, failed };
+}
+
+
 /** Scheduler-only Drive transport consumer. Imported scanner rows remain DISCOVERED. */
 async function handleGtmScannerDriveImport(request: IncomingMessage, response: ServerResponse) {
   if (request.method !== "POST") return json(response, 405, { error: "Method not allowed." });
   await requireGtmScheduler(request);
   const result = await importScannerDriveBatches();
   const receiptMirrorPending = scannerReceiptMirrorRetryRequired(result.receipts);
+  const mirrorStatusPersistence = await persistScannerReceiptMirrorStatuses(result.receipts);
   // Emit one bounded receipt event per committed import rather than relying on
   // Cloud Logging to render a large receipt array. IDs are canonical opaque
   // record IDs; organization/contact fields and source content stay private.
@@ -534,10 +554,11 @@ async function handleGtmScannerDriveImport(request: IncomingMessage, response: S
     }));
   }
   console.info(JSON.stringify({ event: "GTM_SCANNER_DRIVE_IMPORT", receiptCount: result.receipts.length, importedNow: result.receipts.filter((item) => item.importedNow).length, acceptedNow: result.receipts.filter((item) => item.importedNow).reduce((sum, item) => sum + item.receipt.accepted, 0), reconciledExisting: result.receipts.filter((item) => !item.importedNow).length, receiptMirrorPending, receipts: result.receipts.map((item) => ({ id: item.receipt.id, batchId: item.receipt.batchId, rowsSeen: item.receipt.rowsSeen || null, accepted: item.receipt.accepted, duplicate: item.receipt.duplicate, rejected: item.receipt.rejected, receiptKind: item.receipt.receiptKind || "IMPORT", importedNow: item.importedNow, mirrorState: item.mirror.state, mirrorFileId: item.mirror.fileId || "", mirrorError: item.mirror.error || "" })), timestamp: new Date().toISOString() }));
+  if (receiptMirrorPending) console.error(JSON.stringify({ event: "GTM_SCANNER_DRIVE_RECEIPT_MIRROR_ALERT", failed: result.receipts.filter((item) => item.mirror.state === "FAILED").length, statusPersistenceFailures: mirrorStatusPersistence.failed, timestamp: mirrorStatusPersistence.attemptedAt }));
   // Receipt export has its own bounded scheduler retry. A committed source
   // batch must remain available to validation/enrichment even when Drive has
   // no storage for its human-readable mirror.
-  return json(response, 200, { lifecycle: "DISCOVERED", providerCalls: 0, sends: 0, receiptMirrorPending, ...result });
+  return json(response, 200, { lifecycle: "DISCOVERED", providerCalls: 0, sends: 0, receiptMirrorPending, mirrorStatusPersistence, ...result });
 }
 
 /** Scheduler-only mirror retry. It reads immutable Firestore receipts and
@@ -547,9 +568,12 @@ async function handleGtmScannerDriveReceiptRetry(request: IncomingMessage, respo
   if (request.method !== "POST") return json(response, 405, { error: "Method not allowed." });
   await requireGtmScheduler(request);
   const result = await retryScannerDriveReceiptMirrors();
-  const receiptMirrorRetryRequired = scannerReceiptMirrorRetryRequired(result.receipts);
-  console.info(JSON.stringify({ event: "GTM_SCANNER_DRIVE_RECEIPT_MIRROR", totalReceipts: result.totalReceipts, attempted: result.attempted, deferred: result.deferred, receiptMirrorRetryRequired, receipts: result.receipts.map((item) => ({ id: item.receipt.id, mirrorState: item.mirror.state, mirrorError: item.mirror.error || "" })), timestamp: new Date().toISOString() }));
-  return json(response, receiptMirrorRetryRequired ? 503 : 200, { lifecycle: "RECEIPT_MIRROR", providerCalls: 0, sends: 0, receiptMirrorRetryRequired, ...result });
+  const receiptMirrorRetryRequired = scannerReceiptMirrorRetryRequired(result.receipts) || result.deferred > 0;
+  const mirrorStatusPersistence = await persistScannerReceiptMirrorStatuses(result.receipts);
+  const receiptMirrorOperationalFailure = receiptMirrorRetryRequired || mirrorStatusPersistence.failed > 0;
+  if (receiptMirrorOperationalFailure) console.error(JSON.stringify({ event: "GTM_SCANNER_DRIVE_RECEIPT_MIRROR_ALERT", failed: result.receipts.filter((item) => item.mirror.state === "FAILED").length, statusPersistenceFailures: mirrorStatusPersistence.failed, timestamp: mirrorStatusPersistence.attemptedAt }));
+  console.info(JSON.stringify({ event: "GTM_SCANNER_DRIVE_RECEIPT_MIRROR", totalReceipts: result.totalReceipts, confirmedMirrors: result.confirmedMirrors, pendingReceiptCount: result.pendingReceiptCount, attempted: result.attempted, deferred: result.deferred, receiptMirrorRetryRequired, receipts: result.receipts.map((item) => ({ id: item.receipt.id, mirrorState: item.mirror.state, mirrorError: item.mirror.error || "" })), timestamp: new Date().toISOString() }));
+  return json(response, receiptMirrorOperationalFailure ? 503 : 200, { lifecycle: "RECEIPT_MIRROR", providerCalls: 0, sends: 0, receiptMirrorRetryRequired, receiptMirrorOperationalFailure, mirrorStatusPersistence, ...result });
 }
 
 /** Scheduler-only creation of an immutable Direct recovery work-order. It is
@@ -576,7 +600,8 @@ async function handleGtmScannerDriveValidation(request: IncomingMessage, respons
 async function handleGtmScannerImportReceipts(request: IncomingMessage, response: ServerResponse) {
   if (request.method !== "GET") return json(response, 405, { error: "Method not allowed." });
   requireGtmAdmin(await requireUser(request));
-  return json(response, 200, { receipts: await listGtmScannerImportReceipts() });
+  const [receipts, mirrorStatuses] = await Promise.all([listGtmScannerImportReceipts(), listGtmScannerReceiptMirrorStatuses()]);
+  return json(response, 200, { receipts, mirrorStatuses });
 }
 
 async function handleGtmChannelSeedEnrichReconcile(request: IncomingMessage, response: ServerResponse) {

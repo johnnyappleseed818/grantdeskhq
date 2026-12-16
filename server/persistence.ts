@@ -1036,6 +1036,20 @@ export interface GtmScannerImportReceipt {
   conflictingReceiptId?: string;
 }
 
+
+/** Mutable delivery evidence kept separate from the immutable import receipt.
+ * A receipt is never changed when its private Drive mirror is retried. */
+export interface GtmScannerReceiptMirrorStatus {
+  receiptId: string;
+  batchId: string;
+  sourceFileId: string;
+  contentHash: string;
+  state: "MIRRORED" | "FAILED";
+  fileId: string;
+  error: string;
+  attemptedAt: string;
+}
+
 /**
  * A fixed, source-bound recovery cohort is an audit record for validation
  * priority only. It is deliberately stored alongside scanner receipts and
@@ -1161,6 +1175,46 @@ export async function saveGtmScannerImportReceipt(receipt: GtmScannerImportRecei
   await writeDocument(await gcpToken(), `gtm/scanner-imports/records/${safeDocumentId(receipt.id)}`, { batchId: receipt.batchId, sourceFileId: receipt.sourceFileId, contentHash: receipt.contentHash, processedAt: receipt.processedAt, rowsSeen: receipt.rowsSeen || 0, accepted: receipt.accepted, duplicate: receipt.duplicate, rejected: receipt.rejected, pending: receipt.pending, receiptKind: receipt.receiptKind || "IMPORT", alreadyImported: receipt.alreadyImported || false, receiptJson: JSON.stringify(receipt) });
   return receipt;
 }
+export async function listGtmScannerReceiptMirrorStatuses(limit = 2_500): Promise<GtmScannerReceiptMirrorStatus[]> {
+  const maximum = Math.max(1, Math.min(Math.floor(limit), 2_500));
+  const statuses: GtmScannerReceiptMirrorStatus[] = [];
+  const seenPageTokens = new Set<string>();
+  let pageToken = "";
+  do {
+    const query = new URLSearchParams({ pageSize: String(Math.min(100, maximum - statuses.length)) });
+    if (pageToken) query.set("pageToken", pageToken);
+    const response = await authorizedFetch(`${firestoreBase}/gtm/scanner-receipt-mirrors/records?${query}`, await gcpToken());
+    if (response.status === 404) return statuses;
+    if (!response.ok) throw new Error(`GTM scanner receipt mirror statuses could not be loaded (${response.status}).`);
+    const body = await response.json() as { documents?: Array<{ fields?: Record<string, FirestoreValue> }>; nextPageToken?: string };
+    for (const document of body.documents || []) {
+      if (statuses.length >= maximum) break;
+      const value = decodeFields(document.fields || {}).statusJson;
+      try { if (value) statuses.push(JSON.parse(String(value)) as GtmScannerReceiptMirrorStatus); }
+      catch { /* A malformed visibility record must not change receipt authority. */ }
+    }
+    const nextPageToken = String(body.nextPageToken || "");
+    if (!nextPageToken || statuses.length >= maximum) break;
+    if (seenPageTokens.has(nextPageToken)) throw new Error("GTM scanner receipt mirror status pagination returned a repeated continuation token.");
+    seenPageTokens.add(nextPageToken);
+    pageToken = nextPageToken;
+  } while (statuses.length < maximum);
+  return statuses.sort((left, right) => right.attemptedAt.localeCompare(left.attemptedAt));
+}
+
+export async function saveGtmScannerReceiptMirrorStatus(status: GtmScannerReceiptMirrorStatus) {
+  await writeDocument(await gcpToken(), `gtm/scanner-receipt-mirrors/records/${safeDocumentId(status.receiptId)}`, {
+    receiptId: status.receiptId,
+    batchId: status.batchId,
+    sourceFileId: status.sourceFileId,
+    contentHash: status.contentHash,
+    state: status.state,
+    attemptedAt: status.attemptedAt,
+    statusJson: JSON.stringify(status)
+  });
+  return status;
+}
+
 export async function readGtmInventoryAutopilot(): Promise<InventoryAutopilotSnapshot | null> {
   const response = await authorizedFetch(`${firestoreBase}/gtm/inventory-autopilot`, await gcpToken());
   if (response.status === 404) return null;

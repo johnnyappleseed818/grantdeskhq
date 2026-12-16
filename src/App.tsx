@@ -19,6 +19,7 @@ import { ReliabilityDashboardPage } from "./pages/ReliabilityDashboardPage";
 import { BlogIndexPage, BlogPostPage } from "./pages/BlogPage";
 import { ResourcesPage } from "./pages/ResourcesPage";
 import { ContactFeedbackPage } from "./pages/ContactFeedbackPage";
+import { PartnersPage } from "./pages/PartnersPage";
 import { GtmFeedbackPage } from "./pages/GtmFeedbackPage";
 import { AccountPage } from "./pages/AccountPage";
 import { AuthProvider } from "./lib/auth";
@@ -55,6 +56,7 @@ export default function App() {
           <Route path="blog" element={<BlogIndexPage />} />
           <Route path="resources" element={<ResourcesPage />} />
           <Route path="contact" element={<ContactFeedbackPage />} />
+          <Route path="partners" element={<PartnersPage />} />
           <Route path="blog/:slug" element={<BlogPostPage />} />
           <Route path="compile" element={<CompilePage />} />
           <Route path="login" element={<LoginPage />} />
