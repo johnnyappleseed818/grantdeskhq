@@ -70,7 +70,7 @@ describe("important routes", () => {
     renderRoute("/");
     const navigation = screen.getByRole("navigation", { name: "Primary navigation" });
     const resources = navigation.querySelector<HTMLAnchorElement>("a[href=\"/resources\"]");
-    expect(Array.from(navigation.querySelectorAll("a.nav-link")).slice(0, 6).map((link) => link.textContent)).toEqual(["How It Works", "Sample Output", "Resources", "Security & FAQ", "Pricing", "Contact Us"]);
+    expect(Array.from(navigation.querySelectorAll("a.nav-link")).slice(0, 7).map((link) => link.textContent)).toEqual(["How It Works", "Sample Output", "Resources", "Partners", "Security & FAQ", "Pricing", "Contact Us"]);
     expect(resources).toHaveTextContent("Resources");
     expect(navigation.querySelector('a[href="/contact"]')).toHaveTextContent("Contact Us");
     expect(screen.getByRole("contentinfo").querySelector('a[href="/contact"]')).toHaveTextContent("Contact & Feedback");
