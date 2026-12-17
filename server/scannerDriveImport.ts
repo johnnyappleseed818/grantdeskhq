@@ -58,7 +58,7 @@ export function normalizeScannerReceiptMirrorStatus(status: GtmScannerReceiptMir
 }
 
 export function scannerReceiptMirrorRetryRequired(receipts: readonly ScannerDriveImportFileResult[]) {
-  return receipts.some((item) => item.mirror.state === "RETRYABLE_FAILURE");
+  return receipts.some((item) => item.mirror.state === "RETRYABLE_FAILURE" || (item.mirror.state === "FAILED" && !permanentScannerReceiptMirrorFailure(item.mirror.error)));
 }
 
 export async function importScannerDriveBatches(env: NodeJS.ProcessEnv = process.env) {
