@@ -5,7 +5,7 @@ import type { ChannelSeedRecord } from "../src/lib/gtmChannelSeeds.ts";
 export type ChannelSeedEnrichmentSegment = "DIRECT" | "PARTNER";
 export type ChannelSeedEnrichmentOptions = {
   /** Scheduler-only recovery mode: verify one already-published address without
-   * falling through to paid SuperSearch discovery. */
+   * falling through to any contact-discovery provider. */
   onlyCanonicalRecordId?: string;
   /** Maximum documented verifier credits this invocation may consume. */
   verificationCreditCap?: number;
@@ -33,15 +33,10 @@ export function summarizeChannelSeedLifecycle(seeds: ReadonlyArray<Pick<ChannelS
   return { total: direct.total + partner.total, direct, partner };
 }
 
-/** Idempotent contact enrichment. ScrapeGraphAI remains an evidence extractor,
- * but a public site without a published role-fit email must not serialize the
- * provider-backed work-email route. Instantly SuperSearch is therefore the
- * preferred volume contact source for every evidence-qualified organization;
- * neither provider can touch campaigns here. */
-/** Idempotent, no-cost public-contact preparation. The function retains its
- * historical export name for scheduler compatibility, but never calls Instantly
- * or any paid provider. A published address remains verification-required. */
-export async function enrichChannelSeedsWithInstantly(segment: ChannelSeedEnrichmentSegment, env: NodeJS.ProcessEnv = process.env, options: ChannelSeedEnrichmentOptions = {}): Promise<ChannelSeedEnrichmentResult> {
+/** Idempotent, no-cost public-contact preparation. It uses only an
+ * organization-published, role-fit address and keeps verification mandatory;
+ * it cannot invoke a paid discovery provider or campaign transport. */
+export async function enrichChannelSeedsWithPublicContacts(segment: ChannelSeedEnrichmentSegment, env: NodeJS.ProcessEnv = process.env, options: ChannelSeedEnrichmentOptions = {}): Promise<ChannelSeedEnrichmentResult> {
   const allSeeds = await normalizePersistedProviderNoResultSeeds(
     await reconcileUnverifiedOfficialPublishedContacts(await listGtmChannelSeeds())
   );
@@ -51,7 +46,7 @@ export async function enrichChannelSeedsWithInstantly(segment: ChannelSeedEnrich
   const publishedContacts = candidates
     .filter((seed) => hasOfficialPublishedContactForVerification(seed, segment))
     .sort((left, right) => left.importedAt.localeCompare(right.importedAt) || left.id.localeCompare(right.id))
-    .slice(0, superSearchBatchLimit(env));
+    .slice(0, publicContactVerificationBatchLimit(env));
   if (publishedContacts.length) {
     return options.verificationCreditCap === undefined
       ? verifyOfficialPublishedScannerContacts(segment, publishedContacts, env)
@@ -66,6 +61,11 @@ export async function enrichChannelSeedsWithInstantly(segment: ChannelSeedEnrich
     providerStatus: "PUBLIC_CONTACT_REQUIRED",
     blocked: options.onlyCanonicalRecordId ? "NO_SCOPED_OFFICIAL_PUBLISHED_CONTACT" : "NO_OFFICIAL_PUBLISHED_CONTACT"
   };
+}
+
+export function publicContactVerificationBatchLimit(env: NodeJS.ProcessEnv) {
+  const configured = Number(env.GTM_PUBLIC_CONTACT_VERIFICATION_MAX_PER_RUN || 10);
+  return Number.isInteger(configured) && configured > 0 ? Math.min(25, configured) : 10;
 }
 
 /** Historical Instantly submissions are preserved for audit. The cancelled

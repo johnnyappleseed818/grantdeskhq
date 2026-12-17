@@ -51,7 +51,7 @@ import { excludeProviderEnrolledCandidates, executeFinalInstantlyHandoff } from 
 import { evaluateIncidentClosureEvidence, findHistoricalClosureCandidate } from "./outboundIncidentClosure.ts";
 import { ambiguousProviderOutcomePrerequisites, hasPersistedQuarantineIdentity, hasUnattributedReservationQuarantineIdentity, selectAmbiguousProviderOutcomeReservations } from "./ambiguousHandoffResolution.ts";
 import { channelSeedManifest, discoveredAwardToChannelSeed, discoveredOpportunityToChannelSeed, discoveredPartnerToChannelSeed, socialSignalToChannelSeed } from "../src/lib/gtmChannelSeeds.ts";
-import { enrichChannelSeedsWithInstantly, reconcileChannelSeedEnrichment, summarizeChannelSeedLifecycle } from "./gtmChannelSeedEnrichment.ts";
+import { enrichChannelSeedsWithPublicContacts, reconcileChannelSeedEnrichment, summarizeChannelSeedLifecycle } from "./gtmChannelSeedEnrichment.ts";
 import { importScannerDriveBatches, retryScannerDriveReceiptMirrors, scannerReceiptMirrorRetryRequired, scannerReceiptProjection, type ScannerDriveImportFileResult } from "./scannerDriveImport.ts";
 import { createOrReadScannerDirectRecoveryCohort, validateScannerSourceSeedsWithScrapeGraph } from "./scannerScrapeGraphValidation.ts";
 import { listGtmScannerImportReceipts, listGtmScannerReceiptMirrorStatuses, saveGtmScannerReceiptMirrorStatus } from "./persistence.ts";
@@ -617,7 +617,7 @@ async function handleGtmChannelSeedEnrich(request: IncomingMessage, response: Se
   if (scoped && (!scopedRecordId || !/^channel_seed_[a-f0-9]{24}$/.test(scopedRecordId) || input.segment !== "DIRECT" || scopedCreditCap !== 0.25)) {
     return json(response, 400, { error: "Scoped verification requires one DIRECT canonicalRecordId and an exact 0.25 credit cap." });
   }
-  const result = await enrichChannelSeedsWithInstantly(input.segment, process.env, scoped ? { onlyCanonicalRecordId: scopedRecordId!, verificationCreditCap: scopedCreditCap } : undefined);
+  const result = await enrichChannelSeedsWithPublicContacts(input.segment, process.env, scoped ? { onlyCanonicalRecordId: scopedRecordId!, verificationCreditCap: scopedCreditCap } : undefined);
   const provider = result.providerStatus === "OFFICIAL_PUBLISHED_CONTACT" ? "official_public_source" : "public_source_validation";
   console.info(JSON.stringify({ event: "GTM_CHANNEL_SEED_ENRICHMENT", provider, segment: result.segment, selected: result.selected, previewCount: result.previewCount, verifiedContacts: 0, pendingVerification: "pendingVerification" in result ? result.pendingVerification : null, noPublishedContact: "noPublishedContact" in result ? result.noPublishedContact : null, submitted: result.submitted, resourceIdPresent: false, blocked: result.blocked, timestamp: new Date().toISOString() }));
   return json(response, 200, result);
@@ -2038,9 +2038,9 @@ async function handleScheduledPartnerHunterReconciliation(request: IncomingMessa
       if (discovery?.opportunities.length) {
         await importGtmChannelSeeds(discovery.opportunities.map((opportunity) => discoveredPartnerToChannelSeed(opportunity)));
         // New public organization evidence enters the same canonical seed
-        // queue as Drive imports. Do not send this new work through Hunter:
-        // Instantly SuperSearch supplies the provider-backed contact route.
-        channelSeedEnrichment = await enrichChannelSeedsWithInstantly("PARTNER");
+        // queue as Drive imports and may advance only through public-contact
+        // verification; it is never sent to an external discovery provider.
+        channelSeedEnrichment = await enrichChannelSeedsWithPublicContacts("PARTNER");
       }
     } catch (error) { console.error("GTM_PARTNER_DISCOVERY", error); }
   }
@@ -2132,12 +2132,11 @@ async function handleGtmDailyScan(request: IncomingMessage, response: ServerResp
     try {
       await importGtmChannelSeeds(directOpportunities.map((opportunity) => discoveredOpportunityToChannelSeed(opportunity)));
       // The daily discovery worker owns organization research only. New seeds
-      // use the established Instantly-backed enrichment queue, never a
-      // separate Hunter batch, so work is durable and independently
-      // reconciled by the channel-seed scheduler.
-      directChannelSeedEnrichment = await enrichChannelSeedsWithInstantly("DIRECT");
+      // enter the established public-contact verification queue, preserving
+      // durable, independently reconciled processing without paid discovery.
+      directChannelSeedEnrichment = await enrichChannelSeedsWithPublicContacts("DIRECT");
     }
-    catch (error) { errors.push(error instanceof Error ? error.message : "Direct discovery could not enter the Instantly enrichment queue."); }
+    catch (error) { errors.push(error instanceof Error ? error.message : "Direct discovery could not enter the public-contact verification queue."); }
   }
   let reconciliation;
   if (awardScan || directDiscovery) {
