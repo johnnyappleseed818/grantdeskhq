@@ -1,39 +1,46 @@
 {
   "project": "grantdeskhq-inbound-gtm-runtime-recovery",
   "started_at": "2026-12-16T11:16:00.000Z",
-  "finished_at": "2026-12-16T11:49:06.930Z",
+  "finished_at": "2026-12-17T13:42:00.000Z",
   "git_branch": "release/inbound-runtime-recovery-20261215",
   "starting_commit": "f5f2e74",
-  "ending_commit": "b7c672c7f5da64018668c1af516d34dbd25b84a2",
+  "ending_commit": "17ae8d5",
   "tests_run": [
-    "Focused public navigation regression: 31/31",
-    "Full post-deployment regression: 629/629",
-    "Standalone node checks: 57/57",
+    "Focused GTM regression: 38/38",
+    "Production build",
+    "Full post-deployment regression: 669/669",
+    "Standalone Node checks: 57/57",
     "Live API end-to-end",
     "Real AI compiler smoke",
     "Real AI accuracy and obligation coverage: 100/100",
-    "Playwright UI smoke",
-    "Authenticated reliability canary canary_20261216113808_37d4d30fd738"
+    "Authenticated reliability canary canary_20261217133759_b1c6f8620701"
   ],
   "passed": [
-    "Cloud Run 00768-hex deployed at 100% traffic",
-    "Live /partners=200, /contact=200, /sitemap.xml=200",
-    "Live Contact page renders durable protected-queue copy and omits deprecated notification warning",
-    "Protected feedback queue rejects anonymous access (401)",
-    "Receipt-only retry persisted visible failure state without reimport; second automatic retry reached 37 previously unattempted receipts"
+    "Cloud Run grantdeskhq-prototype-00773-pob deployed at 100% traffic",
+    "Live /partners=200, /contact=200, /sitemap.xml=200, and /api/health=200",
+    "Live contact page omits deprecated notification warning; protected feedback queue remains durable",
+    "Authenticated scheduler read-only scanner receipt projection reports Firestore immutable receipts",
+    "Dec. 16 supplied batch matched source file ID and SHA-256; 30 accepted, 0 duplicate, 0 rejected",
+    "All 141 known Drive receipt mirror failures terminalized as permanent storage-quota blockers; zero retry attempts and no receipt replay",
+    "Dec. 17 automatic scanner import completed HTTP 200 and committed 30 accepted organizations",
+    "Direct and Partner public-contact scheduler routes execute without paid contact discovery or email send",
+    "Gmail dispatch/reconciliation routes execute fail-closed with zero selected and zero accepted messages",
+    "MCP initialize=200 and notifications/initialized=202 on serving revision"
   ],
   "failed": [],
   "skipped": [
-    "No valid production synthetic inquiry was submitted, to avoid creating a false lead."
+    "No production synthetic inquiry was submitted, to avoid creating a false lead.",
+    "No Gmail message was sent because the sender has not been configured or authorized."
   ],
   "qa_validation": [
-    "Zero-traffic candidate health passed",
-    "Full release gate PASS",
+    "First zero-traffic candidate was retained at 0% after full gate detected a legacy generic-mirror retry regression; targeted correction committed as 17ae8d5",
+    "Replacement zero-traffic candidate passed the complete release gate",
     "Reliability canary healthy with synthetic report and identity cleanup",
-    "Serving revision verified"
+    "Serving revision and 100% traffic allocation verified"
   ],
   "remaining_blockers": [
-    "Google Drive receipt mirror remains blocked by 403 storageQuotaExceeded because the configured destination is a My Drive folder and the runtime service account has no usable storage quota. Move folder 1zfDj-tZGTLgVtlzn8isKRCNCyprIf_h2 to a Shared Drive and retain/grant Content manager to grantdeskhq-runtime@grantdeskhq-proto-ek-2026.iam.gserviceaccount.com."
+    "Gmail delivery requires an owner to configure an approved Google OAuth Web client, token-encryption secret, business postal address, and complete the GrantDeskHQ Connect Gmail consent for eli.katz@grantdeskhq.com. Outbound remains disabled until that explicit owner action.",
+    "A real authenticated MCP tool invocation still requires a GrantDeskHQ owner user OAuth session; the public protocol handshake and authorization boundary are verified."
   ],
   "status": "PARTIAL"
 }
