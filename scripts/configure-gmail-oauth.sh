@@ -10,6 +10,8 @@ SERVICE="grantdeskhq-prototype"
 CLIENT_SECRET_NAME="grantdeskhq-gmail-oauth-client-secret"
 TOKEN_KEY_SECRET_NAME="grantdeskhq-gmail-token-encryption-key"
 REDIRECT_URI="https://grantdeskhq.com/api/gtm/gmail/oauth/callback"
+POSTAL_ADDRESS="GrantDeskHQ, 1021 East Lincolnway, Cheyenne, WY 82001"
+DAILY_LIMIT="30"
 
 if [[ ! -t 0 || ! -t 1 ]]; then
   echo "Run this command from an interactive private terminal; it will never accept the OAuth secret through an argument or environment variable." >&2
@@ -19,6 +21,12 @@ command -v gcloud >/dev/null || { echo "gcloud is required." >&2; exit 2; }
 command -v openssl >/dev/null || { echo "openssl is required to create the token-encryption key." >&2; exit 2; }
 command -v curl >/dev/null || { echo "curl is required for the permission preflight." >&2; exit 2; }
 command -v python3 >/dev/null || { echo "python3 is required for the permission preflight." >&2; exit 2; }
+repo_root="$(git rev-parse --show-toplevel 2>/dev/null || true)"
+if [[ -z "$repo_root" || ! -f "$repo_root/AGENTS.md" || ! -f "$repo_root/scripts/configure-gmail-oauth.sh" ]]; then
+  echo "Run this only from the GrantDeskHQ repository checkout in owner-authenticated Cloud Shell." >&2
+  exit 2
+fi
+printf "Repository verified: %s\n" "$repo_root"
 
 # This must be an interactive Cloud Shell user identity, never the restricted
 # development-VM service account. It prevents secret entry before a known IAM
@@ -189,25 +197,30 @@ if [[ "$gmail_api_enabled" == "false" ]]; then
   printf 'Enabled Gmail API for %s.\n' "$PROJECT"
 fi
 
-secret_file="$(mktemp)"
+secret_file=""
 key_file="$(mktemp)"
 
 printf "Google OAuth client ID (Web application): " >&2
 IFS= read -r client_id
-printf "Google OAuth client secret (input hidden): " >&2
-IFS= read -r -s client_secret
-printf "\n" >&2
-printf "Accurate business postal address for every outreach message: " >&2
-IFS= read -r postal_address
-printf "Approved Gmail first-touch limit per business day (1-30): " >&2
-IFS= read -r daily_limit
+if [[ "$prior_client_secret" == "absent" ]]; then
+  printf "Google OAuth client secret (input hidden): " >&2
+  IFS= read -r -s client_secret
+  printf "\n" >&2
+  if [[ -z "${client_secret:-}" ]]; then
+    echo "A non-empty OAuth client secret is required." >&2
+    exit 2
+  fi
+  secret_file="$(mktemp)"
+  printf "%s" "$client_secret" > "$secret_file"
+  unset client_secret
+else
+  printf "Reusing the existing OAuth client secret; it is never read or printed.\n"
+fi
+postal_address="$POSTAL_ADDRESS"
+daily_limit="$DAILY_LIMIT"
 
 if [[ ! "$client_id" =~ ^[0-9A-Za-z._-]+\.apps\.googleusercontent\.com$ ]]; then
   echo "The client ID does not have the expected Google Web OAuth format." >&2
-  exit 2
-fi
-if [[ -z "$client_secret" ]]; then
-  echo "A non-empty OAuth client secret is required." >&2
   exit 2
 fi
 if [[ -z "${postal_address//[[:space:]]/}" ]]; then
@@ -218,9 +231,6 @@ if [[ ! "$daily_limit" =~ ^[1-9][0-9]{0,2}$ ]] || (( daily_limit > 30 )); then
   echo "The approved daily first-touch limit must be an integer from 1 through 30." >&2
   exit 2
 fi
-
-printf "%s" "$client_secret" > "$secret_file"
-unset client_secret
 
 # gcloud uses commas to separate ordinary --update-env-vars values. Supply a
 # custom delimiter absent from the entered values so a normal address such as
@@ -239,9 +249,7 @@ if [[ -z "$update_delimiter" ]]; then
 fi
 update_env_vars="^${update_delimiter}^GMAIL_OAUTH_CLIENT_ID=${client_id}${update_delimiter}GMAIL_OAUTH_REDIRECT_URI=${REDIRECT_URI}${update_delimiter}GMAIL_OUTBOUND_ENABLED=false${update_delimiter}GMAIL_BUSINESS_POSTAL_ADDRESS=${postal_address}${update_delimiter}GMAIL_DAILY_FIRST_TOUCH_LIMIT=${daily_limit}"
 
-if gcloud secrets describe "$CLIENT_SECRET_NAME" --project="$PROJECT" >/dev/null 2>&1; then
-  gcloud secrets versions add "$CLIENT_SECRET_NAME" --project="$PROJECT" --data-file="$secret_file" >/dev/null
-else
+if [[ "$prior_client_secret" == "absent" ]]; then
   gcloud secrets create "$CLIENT_SECRET_NAME" --project="$PROJECT" --replication-policy=automatic --data-file="$secret_file" >/dev/null
 fi
 
@@ -264,7 +272,7 @@ done
 # remain untouched for reconciliation and duplicate prevention.
 gcloud run services update "$SERVICE" --project="$PROJECT" --region="$REGION" --no-traffic \
   --update-env-vars="$update_env_vars" \
-  --remove-env-vars="INSTANTLY_INTEGRATION_ENABLED,INSTANTLY_OUTBOUND_ENABLED,INSTANTLY_OUTBOUND_EMAIL_ENABLED,INSTANTLY_AUTO_HANDOFF_ENABLED,INSTANTLY_DIRECT_ENABLED,INSTANTLY_PARTNER_ENABLED,INSTANTLY_DIRECT_CAMPAIGN_ID,INSTANTLY_PARTNER_CAMPAIGN_ID" \
+  --remove-env-vars="GTM_CONTACT_ENRICHMENT_ENABLED,HUNTER_MAX_LOOKUPS_PER_RUN,INSTANTLY_INTEGRATION_ENABLED,INSTANTLY_OUTBOUND_ENABLED,INSTANTLY_OUTBOUND_EMAIL_ENABLED,INSTANTLY_AUTO_HANDOFF_ENABLED,DIRECT_INSTANTLY_ENABLED,PARTNER_INSTANTLY_ENABLED,INSTANTLY_DIRECT_ENABLED,INSTANTLY_PARTNER_ENABLED,INSTANTLY_RECONCILIATION_VERSION,INSTANTLY_LIST_PROVISIONING_VERSION,INSTANTLY_DIRECT_LIST_ID,INSTANTLY_PARTNER_LIST_ID,INSTANTLY_DIRECT_CAMPAIGN_ID,INSTANTLY_PARTNER_CAMPAIGN_ID,INSTANTLY_HEALTH_SUMMARY_VERSION,INSTANTLY_EVENT_SYNC_MODE,INSTANTLY_POLLING_SCHEDULE,INSTANTLY_CONTROLLED_BATCH_ENABLED,INSTANTLY_CONTROLLED_BATCH_ID,INSTANTLY_LEGACY_DIRECT_CAMPAIGN_ID,INSTANTLY_LEGACY_PARTNER_CAMPAIGN_ID" \
   --remove-secrets="INSTANTLY_API_KEY,HUNTER_API_KEY" \
   --update-secrets="GMAIL_OAUTH_CLIENT_SECRET=$CLIENT_SECRET_NAME:latest,GMAIL_TOKEN_ENCRYPTION_KEY=$TOKEN_KEY_SECRET_NAME:latest" >/dev/null
 

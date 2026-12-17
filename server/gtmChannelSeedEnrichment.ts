@@ -14,10 +14,13 @@ export interface ChannelSeedEnrichmentResult { segment: ChannelSeedEnrichmentSeg
 
 /** Safe aggregate telemetry for the scheduler and System Health. It contains
  * no organization, contact, source URL, provider ID, or provider payload. */
-export function summarizeChannelSeedLifecycle(seeds: ReadonlyArray<Pick<ChannelSeedRecord, "segment" | "lifecycle" | "enrichmentProviderStatus" | "rejectionReason">>) {
+export function summarizeChannelSeedLifecycle(seeds: ReadonlyArray<Pick<ChannelSeedRecord, "segment" | "source" | "lifecycle" | "organizationDomain" | "scannerClaimedDomain" | "officialOrganizationEvidenceUrl" | "scannerValidatedContact" | "scrapeGraphVerificationStatus" | "enrichmentProviderStatus" | "enrichmentLastProviderError" | "rejectionReason">>) {
   const freshCounts = () => ({ total: 0, lifecycle: {} as Record<string, number>, providerStatus: {} as Record<string, number>, terminalReason: {} as Record<string, number> });
+  const freshScannerBlockers = () => ({ total: 0, discovered: 0, missingOfficialDomain: 0, missingOfficialContactPage: 0, missingNamedDecisionMaker: 0, missingPublishedWorkEmail: 0, verificationRequired: 0, suppressedOrPriorContact: 0, duplicate: 0, icpRejected: 0, schedulerOrProcessingFailure: 0, verifiedButNotReady: 0, other: 0 });
   const direct = freshCounts();
   const partner = freshCounts();
+  const directScannerBlockers = freshScannerBlockers();
+  const partnerScannerBlockers = freshScannerBlockers();
   const increment = (target: ReturnType<typeof freshCounts>, key: "lifecycle" | "providerStatus" | "terminalReason", value: string | null | undefined) => {
     if (!value) return;
     target[key][value] = (target[key][value] || 0) + 1;
@@ -29,8 +32,26 @@ export function summarizeChannelSeedLifecycle(seeds: ReadonlyArray<Pick<ChannelS
     increment(target, "lifecycle", seed.lifecycle);
     increment(target, "providerStatus", seed.enrichmentProviderStatus);
     if (seed.lifecycle === "ENRICHMENT_FAILED" || seed.lifecycle === "CONTACT_UNRESOLVED" || seed.lifecycle === "REJECTED") increment(target, "terminalReason", seed.rejectionReason);
+    if (seed.source !== "chatgpt_scanner_drive") continue;
+    const scanner = seed.segment === "DIRECT" ? directScannerBlockers : partnerScannerBlockers;
+    scanner.total += 1;
+    if (seed.lifecycle === "DISCOVERED") scanner.discovered += 1;
+    const reason = String(seed.rejectionReason || seed.enrichmentLastProviderError || "").toUpperCase();
+    const contact = seed.scannerValidatedContact;
+    // One earliest blocking gate per seed prevents inflated, overlapping counts.
+    if (seed.lifecycle === "VERIFIED") scanner.verifiedButNotReady += 1;
+    else if (/SUPPRESSION|ALREADY_CONTACTED|DO_NOT_CONTACT|BOUNCE/.test(reason)) scanner.suppressedOrPriorContact += 1;
+    else if (/DUPLICATE/.test(reason) || seed.lifecycle === "DUPLICATE") scanner.duplicate += 1;
+    else if (seed.lifecycle === "REJECTED" || /ICP|SOURCE_CLAIM_NOT_INDEPENDENTLY_VERIFIED|OUTSIDE_ICP/.test(reason)) scanner.icpRejected += 1;
+    else if (/HTTP_|TIMEOUT|PROCESSING|UNAVAILABLE|FAILED/.test(reason) && seed.lifecycle !== "DISCOVERED") scanner.schedulerOrProcessingFailure += 1;
+    else if (!seed.organizationDomain && !seed.scannerClaimedDomain) scanner.missingOfficialDomain += 1;
+    else if (!seed.officialOrganizationEvidenceUrl && seed.lifecycle !== "EVIDENCE_QUALIFIED") scanner.missingOfficialContactPage += 1;
+    else if (!contact?.fullName || !contact.title) scanner.missingNamedDecisionMaker += 1;
+    else if (!contact.email) scanner.missingPublishedWorkEmail += 1;
+    else if (seed.scrapeGraphVerificationStatus === "VERIFICATION_REQUIRED" || /VERIFICATION/.test(reason)) scanner.verificationRequired += 1;
+    else scanner.other += 1;
   }
-  return { total: direct.total + partner.total, direct, partner };
+  return { total: direct.total + partner.total, direct, partner, scannerBlockers: { total: directScannerBlockers.total + partnerScannerBlockers.total, direct: directScannerBlockers, partner: partnerScannerBlockers } };
 }
 
 /** Idempotent, no-cost public-contact preparation. It uses only an

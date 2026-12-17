@@ -23,7 +23,11 @@ for argument in "$@"; do
   fi
 done
 if [[ "$1" == "auth" && "$2" == "list" ]]; then
-  printf '%s\n' 'eli.katz@zenllm.io'
+  if [[ "${MOCK_MODE:-}" == "service_account" ]]; then
+    printf '%s\n' 'vm-runner@grantdeskhq-proto-ek-2026.iam.gserviceaccount.com'
+  else
+    printf '%s\n' 'eli.katz@zenllm.io'
+  fi
   exit 0
 fi
 if [[ "$1" == "auth" && "$2" == "print-access-token" ]]; then
@@ -127,7 +131,7 @@ run_case() {
   fi
 }
 
-run_case success 0 'Configured zero-traffic Gmail OAuth candidate' $'12345-test.apps.googleusercontent.com\nnot-a-real-secret\n123 Main Street, Cleveland, OH 44114\n30\n'
+run_case success 0 'Configured zero-traffic Gmail OAuth candidate' $'12345-test.apps.googleusercontent.com\nnot-a-real-secret\n'
 # Input arrives through a pseudo-terminal in bulk, so its terminal echo is not
 # representative of an operator typing after `read -s` disables echo.  The
 # durable safety property here is that the secret never reaches a cloud command
@@ -152,10 +156,11 @@ fi
 if grep -Fq 'services enable' "$log_file"; then
   echo 'success: enabled Gmail API despite enabled status' >&2; exit 1
 fi
-if ! grep -Fq 'GMAIL_BUSINESS_POSTAL_ADDRESS=123 Main Street, Cleveland, OH 44114' "$log_file" || ! grep -Fq 'GMAIL_OUTBOUND_ENABLED=false' "$log_file" || ! grep -Fq -- '--no-traffic' "$log_file"; then
+if ! grep -Fq 'GMAIL_BUSINESS_POSTAL_ADDRESS=GrantDeskHQ, 1021 East Lincolnway, Cheyenne, WY 82001' "$log_file" || ! grep -Fq 'GMAIL_OUTBOUND_ENABLED=false' "$log_file" || ! grep -Fq -- '--no-traffic' "$log_file"; then
   echo 'success: expected comma-safe zero-traffic, outbound-disabled update is missing' >&2; exit 1
 fi
 
+run_case service_account 2 'Refusing to run as service account' ''
 run_case partial 3 'Missing required project permission(s): secretmanager.versions.add' ''
 run_case partial_service 3 'Missing required Cloud Run service grantdeskhq-prototype permission(s): run.services.update' ''
 run_case http_error 3 'Permission preflight API failure for project: HTTP 403: permission denied.' ''

@@ -1,12 +1,16 @@
 {
   "project": "grantdeskhq-inbound-gtm-runtime-recovery",
   "started_at": "2026-12-16T11:16:00.000Z",
-  "finished_at": "2026-12-17T13:42:00.000Z",
+  "finished_at": "2026-12-17T14:39:05Z",
   "git_branch": "release/inbound-runtime-recovery-20261215",
   "starting_commit": "f5f2e74",
   "ending_commit": "17ae8d5",
   "tests_run": [
     "Focused GTM regression: 38/38",
+    "Gmail bootstrap mock regression: PASS",
+    "Focused queue and Gmail regression: 27/27",
+    "TypeScript: no errors",
+    "Live VM service-account bootstrap refusal",
     "Production build",
     "Full post-deployment regression: 669/669",
     "Standalone Node checks: 57/57",
@@ -25,7 +29,9 @@
     "Dec. 17 automatic scanner import completed HTTP 200 and committed 30 accepted organizations",
     "Direct and Partner public-contact scheduler routes execute without paid contact discovery or email send",
     "Gmail dispatch/reconciliation routes execute fail-closed with zero selected and zero accepted messages",
-    "MCP initialize=200 and notifications/initialized=202 on serving revision"
+    "MCP initialize=200 and notifications/initialized=202 on serving revision",
+    "Owner-only Gmail bootstrap now verifies the GrantDeskHQ repository, rejects the VM service account before any credential prompt, preserves the supplied postal address and 30/day cap, and creates only an outbound-disabled zero-traffic candidate",
+    "Protected GTM status now exposes privacy-safe scanner blocker totals by Direct and Partner"
   ],
   "failed": [],
   "skipped": [
@@ -39,7 +45,9 @@
     "Serving revision and 100% traffic allocation verified"
   ],
   "remaining_blockers": [
-    "Gmail delivery requires an owner to configure an approved Google OAuth Web client, token-encryption secret, business postal address, and complete the GrantDeskHQ Connect Gmail consent for eli.katz@grantdeskhq.com. Outbound remains disabled until that explicit owner action.",
+    "Gmail delivery remains blocked until an owner runs the tested Cloud Shell bootstrap with the OAuth Web-client credentials and completes the authorized Connect Gmail consent for eli.katz@grantdeskhq.com. Outbound remains disabled.",
+    "No independent no-cost recipient-mailbox verifier is configured; official published addresses remain pending verification rather than being treated as deliverable.",
+    "Automatic third-party public-web name-to-domain lookup was not added because it would export imported organization names to that provider without a separate explicit authorization.",
     "A real authenticated MCP tool invocation still requires a GrantDeskHQ owner user OAuth session; the public protocol handshake and authorization boundary are verified."
   ],
   "status": "PARTIAL"

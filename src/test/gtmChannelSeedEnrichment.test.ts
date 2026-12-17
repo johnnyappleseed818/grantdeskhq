@@ -73,10 +73,15 @@ describe("Instantly channel-seed enrichment reconciliation", () => {
       { segment: "DIRECT", lifecycle: "ENRICHMENT_FAILED", enrichmentProviderStatus: "COMPLETED", rejectionReason: "NO_ROLE_FIT_PROVIDER_CONTACT" },
       { segment: "DIRECT", lifecycle: "ENRICHMENT_SUBMITTED", enrichmentProviderStatus: "PROCESSING", rejectionReason: null },
       { segment: "PARTNER", lifecycle: "VERIFIED", enrichmentProviderStatus: "COMPLETED", rejectionReason: null }
-    ])).toEqual({
+    ] as ChannelSeedRecord[])).toEqual({
       total: 3,
       direct: { total: 2, lifecycle: { ENRICHMENT_FAILED: 1, ENRICHMENT_SUBMITTED: 1 }, providerStatus: { COMPLETED: 1, PROCESSING: 1 }, terminalReason: { NO_ROLE_FIT_PROVIDER_CONTACT: 1 } },
-      partner: { total: 1, lifecycle: { VERIFIED: 1 }, providerStatus: { COMPLETED: 1 }, terminalReason: {} }
+      partner: { total: 1, lifecycle: { VERIFIED: 1 }, providerStatus: { COMPLETED: 1 }, terminalReason: {} },
+      scannerBlockers: {
+        total: 0,
+        direct: { total: 0, discovered: 0, missingOfficialDomain: 0, missingOfficialContactPage: 0, missingNamedDecisionMaker: 0, missingPublishedWorkEmail: 0, verificationRequired: 0, suppressedOrPriorContact: 0, duplicate: 0, icpRejected: 0, schedulerOrProcessingFailure: 0, verifiedButNotReady: 0, other: 0 },
+        partner: { total: 0, discovered: 0, missingOfficialDomain: 0, missingOfficialContactPage: 0, missingNamedDecisionMaker: 0, missingPublishedWorkEmail: 0, verificationRequired: 0, suppressedOrPriorContact: 0, duplicate: 0, icpRejected: 0, schedulerOrProcessingFailure: 0, verifiedButNotReady: 0, other: 0 }
+      }
     });
   });
 });
