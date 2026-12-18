@@ -1,10 +1,10 @@
 {
   "project": "grantdeskhq-inbound-gtm-runtime-recovery",
   "started_at": "2026-12-16T11:16:00.000Z",
-  "finished_at": "2026-12-17T14:39:05Z",
+  "finished_at": "2026-12-18T11:31:47Z",
   "git_branch": "release/inbound-runtime-recovery-20261215",
   "starting_commit": "f5f2e74",
-  "ending_commit": "17ae8d5",
+  "ending_commit": "473d12b",
   "tests_run": [
     "Focused GTM regression: 38/38",
     "Gmail bootstrap mock regression: PASS",
@@ -33,7 +33,9 @@
     "Owner-only Gmail bootstrap now verifies the GrantDeskHQ repository, rejects the VM service account before any credential prompt, preserves the supplied postal address and 30/day cap, and creates only an outbound-disabled zero-traffic candidate",
     "Protected GTM status now exposes privacy-safe scanner blocker totals by Direct and Partner"
   ],
-  "failed": [],
+  "failed": [
+    "Candidate grantdeskhq-prototype-gtmqueue1217 remained at 0% traffic: two bounded promotion-gate runs failed only the real-AI accuracy/obligation coverage stage. The first run detected synthetic-report analysis inconsistency; the second scored 95 where the strict release criterion is greater than 95 because unsigned-certification detection was omitted. The gate was not weakened."
+  ],
   "skipped": [
     "No production synthetic inquiry was submitted, to avoid creating a false lead.",
     "No Gmail message was sent because the sender has not been configured or authorized."
@@ -48,7 +50,8 @@
     "Gmail delivery remains blocked until an owner runs the tested Cloud Shell bootstrap with the OAuth Web-client credentials and completes the authorized Connect Gmail consent for eli.katz@grantdeskhq.com. Outbound remains disabled.",
     "No independent no-cost recipient-mailbox verifier is configured; official published addresses remain pending verification rather than being treated as deliverable.",
     "Automatic third-party public-web name-to-domain lookup was not added because it would export imported organization names to that provider without a separate explicit authorization.",
-    "A real authenticated MCP tool invocation still requires a GrantDeskHQ owner user OAuth session; the public protocol handshake and authorization boundary are verified."
+    "A real authenticated MCP tool invocation still requires a GrantDeskHQ owner user OAuth session; the public protocol handshake and authorization boundary are verified.",
+    "Production promotion remains blocked by the strict live-AI report release criterion, unrelated to the Gmail/queue code. The candidate is retained at zero traffic; do not force promotion or weaken the integrity gate."
   ],
   "status": "PARTIAL"
 }
