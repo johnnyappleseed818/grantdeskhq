@@ -65,9 +65,15 @@ export function buildFinancialAnalysis(
       excludedTransactionCount += 1;
       continue;
     }
-    const mapping = mappings.find((item) => item.transactionId === row.id && item.reportTreatment !== "excluded_duplicate");
-    const exactCategory = findExactBudgetCategory(row.account, requirements);
-    const category = exactCategory || (mapping ? mappedBudgetCategory(mapping, requirements) : "");
+    const mapping = mappings.find((item) => item.transactionId === row.id);
+    // The summary and integrity gates use this same predicate. A matching GL
+    // account alone cannot override an unresolved or explicitly excluded
+    // transaction treatment.
+    if (!mapping || !isMappingIncludedInFinancialAnalysis(mapping, requirements)) {
+      excludedTransactionCount += 1;
+      continue;
+    }
+    const category = mappedBudgetCategory(mapping, requirements);
     if (!category) { excludedTransactionCount += 1; continue; }
     usable.push({ ...row, category });
   }

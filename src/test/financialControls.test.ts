@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { applyDeterministicAccuracyChecks } from "../../server/accuracy";
+import { buildFinancialAnalysis } from "../../server/financialControls";
 import { buildInputStatus } from "../../server/workflowState";
 import type { CompilationRequest, CompilationResult, CompiledRequirement } from "../types/prototype";
 import { fixtureCompilerFile } from "./northstarRegression";
@@ -125,6 +126,32 @@ describe("deterministic award + ledger financial controls", () => {
   it("accepts a verified budget embedded in the award agreement", () => {
     const budget = buildInputStatus(request, { requirements, missingInputs: [] }).find((item) => item.role === "approvedBudget");
     expect(budget).toMatchObject({ available: true, detail: "Budget details were found in the award document." });
+  });
+
+  it("keeps source-derived budget lines in the durable result", () => {
+    const checked = applyDeterministicAccuracyChecks(request, result, undefined, [{
+      category: "Compliance Software",
+      amount: 950,
+      sourceName: source.sourceName,
+      locator: "Approved budget row 9"
+    }]);
+    expect(checked.requirements).toContainEqual(expect.objectContaining({
+      requirement: "Compliance Software — $950",
+      source: expect.objectContaining({ sourceName: source.sourceName, locator: "Approved budget row 9" })
+    }));
+  });
+
+  it("does not summarize a ledger row the canonical mapping excludes", () => {
+    const excluded = { ...result.mappings[0], transactionId: "EXCLUDED-001", date: "2027-03-01", description: "Program laptops", amount: 100, suggestedCategory: "Technology & Data Systems", reportTreatment: "needs_category_review" as const, mappingConfidence: "unmapped" as const };
+    const analysis = buildFinancialAnalysis(request, requirements, result.grantProfile, [{
+      id: "EXCLUDED-001",
+      date: "2027-03-01",
+      account: "Technology & Data Systems",
+      description: "Program laptops",
+      vendor: "Example vendor",
+      amount: 100
+    }], [excluded]);
+    expect(analysis).toMatchObject({ mappedTransactionCount: 0, excludedTransactionCount: 1, mappedActualTotal: 0 });
   });
 });
 

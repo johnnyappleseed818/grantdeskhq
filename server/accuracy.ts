@@ -11,7 +11,12 @@ interface WorkflowFacts {
 
 export function applyDeterministicAccuracyChecks(request: CompilationRequest, result: CompilationResult, ledgerOverride?: FinancialLedgerRow[], approvedBudgetLines: ApprovedBudgetLine[] = []): CompilationResult {
   const ledger = ledgerOverride ?? parseLedger(request);
-  const financialRequirements = [...result.requirements, ...deterministicAwardFinancialRequirements(request, approvedBudgetLines)];
+  // The financial compiler may recover source-backed budget lines that the
+  // model omitted. Keep those facts in the durable result as well as using
+  // them for calculations; otherwise a later canonical integrity pass sees
+  // the ledger summary but cannot recognize the identical mapped categories.
+  const deterministicFinancialRequirements = deterministicAwardFinancialRequirements(request, approvedBudgetLines);
+  const financialRequirements = mergeDeterministicFinancialRequirements(result.requirements, deterministicFinancialRequirements);
   const hasLedgerFile = request.files.some((item) => item.role === "ledgerExport");
   const deterministicFindings: ValidationFinding[] = [];
   const seen = new Set<string>();
@@ -227,8 +232,10 @@ export function applyDeterministicAccuracyChecks(request: CompilationRequest, re
       status: "open"
     });
   }
+  addUnsignedCertificationMissingInput(request, financialRequirements, missingInputs);
   return {
     ...result,
+    requirements: financialRequirements,
     mappings,
     missingInputs,
     narrative,
@@ -259,6 +266,36 @@ function obviousProhibitedPiiTypes(text: string) {
     ["immigration-status details", /\b(?:participant|client)(?:'s)?\s+(?:immigration|visa) status\s*(?:is|:|-)\s*(?!not\b|unknown\b|withheld\b)[a-z][a-z -]{2,40}\b/i]
   ];
   return checks.filter(([, pattern]) => pattern.test(text)).map(([label]) => label);
+}
+
+function mergeDeterministicFinancialRequirements(existing: CompiledRequirement[], derived: CompiledRequirement[]) {
+  const seen = new Set(existing.map((item) => `${item.source.sourceName}\u0000${item.source.locator}\u0000${item.requirement}`.trim().toLowerCase()));
+  return [...existing, ...derived.filter((item) => {
+    const key = `${item.source.sourceName}\u0000${item.source.locator}\u0000${item.requirement}`.trim().toLowerCase();
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  })];
+}
+
+/** Only ask for certification when an uploaded program update says it is
+ * unsigned and the compiled award rules actually require a signature. */
+function addUnsignedCertificationMissingInput(request: CompilationRequest, requirements: CompiledRequirement[], missingInputs: CompilationResult["missingInputs"]) {
+  const certificationRequired = requirements.some((item) => /certif/i.test(`${item.requirement} ${item.source.excerpt}`) && /sign|signature/i.test(`${item.requirement} ${item.source.excerpt}`));
+  if (!certificationRequired) return;
+  const programUpdateText = request.files
+    .filter((file) => file.role === "programUpdate")
+    .flatMap(sourceParagraphs)
+    .join(" ");
+  if (!/(?:final\s+)?certification.{0,80}not\s+(?:been\s+)?signed|unsigned.{0,80}certification/i.test(programUpdateText)) return;
+  if (missingInputs.some((item) => /certification/i.test(`${item.question} ${item.reason}`))) return;
+  missingInputs.push({
+    id: "deterministic-certification-input",
+    question: "Provide the signed final certification required for this report.",
+    assignedRole: "Executive",
+    reason: "The program update states that the final certification has not been signed, and the award requirements call for a signed certification.",
+    status: "open"
+  });
 }
 
 function parseWorkflowFacts(request: CompilationRequest): WorkflowFacts {

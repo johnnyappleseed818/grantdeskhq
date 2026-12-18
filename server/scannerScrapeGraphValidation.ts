@@ -26,6 +26,7 @@ export function scannerPaidFallbackAllowed(env: NodeJS.ProcessEnv = process.env,
 // such as `/staffing`. The same bounded, same-host page rules still apply.
 const officialContactPath = /\/(?:staff|team|leadership|people|about|contact|finance|grants|who-we-are|our-team)(?:[-_/]|$)/i;
 const publicSourceParserVersion = "pdf-text-v1";
+const publicOfficialContactScanVersion = "official-contact-v1";
 
 /** Scanner and structured-award rows are organization research only. Direct,
  * independently fetched public evidence is the normal qualification route.
@@ -89,6 +90,19 @@ export async function validateScannerSourceSeedsWithScrapeGraph(env: NodeJS.Proc
     return null;
   };
   for (const seed of candidates) {
+    // A record already qualified against an organization-controlled host does
+    // not need its third-party discovery signal re-read before the bounded
+    // contact pass. This closes the previous lifecycle dead-end where such
+    // records could only be refreshed by an operator-scoped request.
+    if (needsAutomaticPublicContactRefresh(seed)) {
+      const official = publicSource(seed.officialOrganizationEvidenceUrl || seed.officialOrganizationUrl || "");
+      if (official) {
+        await qualifyWithIndependentOfficialEvidence(seed, official, now);
+        result.validated++;
+        result.outcomes.push(outcome(seed, "QUALIFIED", "EVIDENCE_QUALIFIED_OFFICIAL_CONTACT_SCAN"));
+        continue;
+      }
+    }
     const source = publicSource(seed.sourceUrl);
     if (!source) { await record(seed, "REJECTED", "UNSAFE_OR_MALFORMED_SOURCE_URL", "The scanner source is not a permitted public HTTPS URL.", now, env, null, null, "public_source"); result.rejected++; result.outcomes.push(outcome(seed, "REJECTED", "UNSAFE_OR_MALFORMED_SOURCE_URL")); continue; }
     if (!await sourceSupportsOrganizationSignal(source, seed)) { await record(seed, "REJECTED", "SOURCE_CLAIM_NOT_INDEPENDENTLY_VERIFIED", "The public discovery source did not support the organization identity and segment signal.", now, env, null, null, "public_source"); result.rejected++; result.outcomes.push(outcome(seed, "REJECTED", "SOURCE_CLAIM_NOT_INDEPENDENTLY_VERIFIED")); continue; }
@@ -186,7 +200,9 @@ export function isPermittedScannerBatchId(batchId: string) {
  * record, while post-cohort retries immediately return to normal bounded
  * scheduling so a bad batch can never starve the production queue. */
 export function prioritizeScannerValidationCandidates(seeds: readonly ChannelSeedRecord[], cohorts: readonly GtmScannerRecoveryCohort[], now: string, env: NodeJS.ProcessEnv = process.env) {
-  const due = seeds.filter((seed) => requiresIndependentPublicValidation(seed) && (scannerValidationDueForScrapeGraph(seed, now, env) || parserRecoveryDue(seed)));
+  const due = seeds.filter((seed) => (
+    requiresIndependentPublicValidation(seed) && (scannerValidationDueForScrapeGraph(seed, now, env) || parserRecoveryDue(seed))
+  ) || needsAutomaticPublicContactRefresh(seed));
   const cohortById = new Map<string, GtmScannerRecoveryCohort>();
   for (const cohort of cohorts.filter((entry) => entry.segment === "DIRECT")) {
     for (const id of cohort.canonicalRecordIds) {
@@ -325,7 +341,9 @@ export function scannerDiscoverySourceMatchesClaimedDomain(
 
 async function qualifyWithIndependentOfficialEvidence(seed: ChannelSeedRecord, official: URL, now: string) {
   const domain = official.hostname.toLowerCase().replace(/^www\./, "");
-  const contact = await findExplicitPublishedOfficialContact(seed, official, domain, now);
+  const contactScan = await findExplicitPublishedOfficialContact(seed, official, domain, now);
+  const contact = contactScan.contact;
+  const priorEvidence = seed.scrapeGraphEvidence;
   await saveGtmChannelSeed({
     ...seed,
     lifecycle: "EVIDENCE_QUALIFIED",
@@ -339,21 +357,35 @@ async function qualifyWithIndependentOfficialEvidence(seed: ChannelSeedRecord, o
     validationNextAttemptAt: null,
     rejectionReason: null,
     scannerValidatedContact: contact,
-    enrichmentProvider: contact ? "official_public_source" : null,
-    enrichmentProviderStatus: contact ? "PROCESSING" : null,
+    scrapeGraphEvidence: {
+      requestId: priorEvidence?.requestId || `official_public_contact_${seed.id}`,
+      requestIds: priorEvidence?.requestIds,
+      sourceUrl: official.toString(),
+      officialOrganizationUrl: official.toString(),
+      officialOrganizationName: priorEvidence?.officialOrganizationName || seed.organization,
+      evidenceSummary: priorEvidence?.evidenceSummary || "Bounded organization-controlled public-page contact scan.",
+      contactSourceUrl: contact?.sourceUrl || null,
+      pagesExamined: contactScan.pagesExamined,
+      creditsReserved: priorEvidence?.creditsReserved || 0,
+      extractedAt: now
+    },
+    enrichmentProvider: "official_public_source",
+    enrichmentProviderStatus: contact ? "PROCESSING" : "COMPLETED",
     enrichmentResult: contact
-      ? "An independently fetched official organization page explicitly publishes a current role-fit work email. Instantly standalone verification remains required before readiness."
-      : "Discovery evidence and an independently fetched official organization page support qualification. A current role-fit work email remains unresolved; no paid contact discovery was performed.",
+      ? "An independently fetched official organization page explicitly publishes a current role-fit work email. Independent mailbox verification remains required before readiness."
+      : "A bounded, no-cost scan of the verified official organization pages found no explicitly published current role-fit work email. No generated address, paid lookup, verification, enrollment, or send was attempted.",
+    enrichmentLastProviderError: contact ? null : "NO_EXPLICIT_PUBLISHED_ROLE_FIT_EMAIL",
+    enrichmentTerminalAt: contact ? null : now,
     enrichmentUpdatedAt: now,
-    scannerUnknownFields: parserVersionFields(seed),
+    scannerUnknownFields: { ...parserVersionFields(seed), officialPublicContactScanVersion: publicOfficialContactScanVersion },
     qualificationReasons: [...seed.qualificationReasons, "Independent official organization page confirms the organization identity and domain."]
   });
 }
 
 /** Reads at most three HTTPS pages on an already-verified official host. This
- * is evidence collection only: a returned address still requires the existing
- * Instantly verification and canonical suppression gates. */
-async function findExplicitPublishedOfficialContact(seed: ChannelSeedRecord, official: URL, domain: string, observedAt: string): Promise<NonNullable<ChannelSeedRecord["scannerValidatedContact"]> | null> {
+ * is evidence collection only: a returned address still requires independent
+ * mailbox verification and the canonical suppression gates. */
+async function findExplicitPublishedOfficialContact(seed: ChannelSeedRecord, official: URL, domain: string, observedAt: string): Promise<{ contact: NonNullable<ChannelSeedRecord["scannerValidatedContact"]> | null; pagesExamined: string[] }> {
   const pages = await boundedOfficialContactPages(official, 3);
   const candidates: Array<NonNullable<ChannelSeedRecord["scannerValidatedContact"]>> = [];
   for (const page of pages) {
@@ -362,7 +394,7 @@ async function findExplicitPublishedOfficialContact(seed: ChannelSeedRecord, off
     if (contact) candidates.push(contact);
   }
   const distinct = [...new Map(candidates.map((contact) => [String(contact.email || "").toLowerCase(), contact])).values()];
-  return distinct.length === 1 ? distinct[0]! : null;
+  return { contact: distinct.length === 1 ? distinct[0]! : null, pagesExamined: pages };
 }
 
 async function boundedOfficialContactPages(official: URL, maximum: number): Promise<string[]> {
@@ -455,13 +487,24 @@ function parserVersionFields(seed: ChannelSeedRecord) {
       : seed.scannerUnknownFields;
   } catch { return seed.scannerUnknownFields; }
 }
+/** A qualified official domain receives one bounded, no-cost contact
+ * scan automatically. A durable version marker prevents a daily scheduler
+ * from endlessly refetching a page that did not publish an eligible contact. */
+export function needsAutomaticPublicContactRefresh(seed: Pick<ChannelSeedRecord, "lifecycle" | "source" | "organizationDomain" | "officialOrganizationUrl" | "officialOrganizationEvidenceUrl" | "qualificationProvider" | "validationDisposition" | "scannerValidatedContact" | "scannerUnknownFields">) {
+  if (String(seed.scannerValidatedContact?.email || "").trim()) return false;
+  if (String(seed.scannerUnknownFields?.officialPublicContactScanVersion || "") === publicOfficialContactScanVersion) return false;
+  const hasVerifiedOfficialUrl = Boolean(publicSource(seed.officialOrganizationEvidenceUrl || seed.officialOrganizationUrl || ""));
+  const independentlyQualified = seed.validationDisposition === "QUALIFIED" && seed.qualificationProvider === "independent_public_source";
+  const resumableLifecycle = seed.lifecycle === "EVIDENCE_QUALIFIED" || seed.lifecycle === "ENRICHMENT_BLOCKED";
+  return seed.source === "chatgpt_scanner_drive" && independentlyQualified && resumableLifecycle && hasVerifiedOfficialUrl;
+}
+
 function needsScopedPublicContactRefresh(seed: ChannelSeedRecord) {
+  if (needsAutomaticPublicContactRefresh(seed)) return true;
   if (String(seed.scannerValidatedContact?.email || "").trim()) return false;
   if (seed.lifecycle === "EVIDENCE_QUALIFIED") return true;
-  // The regular discovery worker can record an independently-qualified
-  // organization as ENRICHMENT_BLOCKED when paid discovery is unavailable.
-  // That must not prevent a one-record, no-fallback refresh from discovering
-  // a newly parseable address on its already-accepted first-party page.
+  // Manual recovery remains available for one historical public-only record
+  // whose first-party qualification predates the automatic scan marker.
   return seed.lifecycle === "ENRICHMENT_BLOCKED"
     && seed.validationDisposition === "QUALIFIED"
     && seed.qualificationProvider === "independent_public_source"

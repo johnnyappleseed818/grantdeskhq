@@ -70,6 +70,23 @@ describe("deterministic accuracy controls", () => {
     }
   });
 
+  it("adds a source-backed certification request when the program update says it remains unsigned", () => {
+    const input = request();
+    const update = "The final certification has not been signed.";
+    input.files.push({ role: "programUpdate", name: "Current_Program_Update.txt", mimeType: "text/plain", size: Buffer.byteLength(update), data: `data:text/plain;base64,${Buffer.from(update).toString("base64")}` });
+    const certificationRequirement = {
+      ...prototypeFixture.requirements[0],
+      id: "CERTIFICATION-REQUIRED",
+      requirement: "A signed final certification is required with the report.",
+      source: { ...prototypeFixture.requirements[0].source, excerpt: "A signed final certification is required with the report." }
+    };
+    const checked = applyDeterministicAccuracyChecks(input, { ...prototypeFixture, requirements: [...prototypeFixture.requirements, certificationRequirement], missingInputs: [] });
+    expect(checked.missingInputs).toContainEqual(expect.objectContaining({
+      id: "deterministic-certification-input",
+      question: expect.stringMatching(/signed final certification/i)
+    }));
+  });
+
   it("marks financial and current-period checks not evaluated when their inputs are missing", () => {
     const input = request();
     input.files = input.files.filter((file) => file.role !== "ledgerExport");
