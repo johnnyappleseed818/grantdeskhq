@@ -512,7 +512,14 @@ function needsScopedPublicContactRefresh(seed: ChannelSeedRecord) {
 }
 /** Retries consume credits too; a later attempt can never reset the durable per-record accounting. */
 export function nextScrapeGraphReservedCredits(existing: number, extractCreditCost: number) { return Math.max(0, Number.isFinite(existing) ? existing : 0) + Math.max(0, Number.isFinite(extractCreditCost) ? extractCreditCost : 0); }
-function configuredLimit(env: NodeJS.ProcessEnv) { const value = Number(env.GTM_SCRAPEGRAPH_MAX_PER_RUN || env.GTM_SCANNER_VALIDATION_MAX_PER_RUN || 10); return Number.isInteger(value) && value > 0 ? Math.min(value, 10) : 10; }
+/**
+ * The normal public-only validator uses at most three same-host pages per
+ * organization and never spends credits or sends email. Keep that bounded
+ * work aligned with the existing scanner validator's 30-record ceiling so a
+ * one-per-day scheduler does not strand the recovered historical queue for
+ * months. Operators may still lower this with the existing environment flag.
+ */
+function configuredLimit(env: NodeJS.ProcessEnv) { const value = Number(env.GTM_SCRAPEGRAPH_MAX_PER_RUN || env.GTM_SCANNER_VALIDATION_MAX_PER_RUN || 30); return Number.isInteger(value) && value > 0 ? Math.min(value, 30) : 30; }
 function configuredMaxAttempts(env: NodeJS.ProcessEnv) { const value = Number(env.GTM_SCANNER_VALIDATION_MAX_ATTEMPTS || 3); return Number.isInteger(value) && value >= 1 ? Math.min(value, 5) : 3; }
 function retryAt(now: string, attempts: number) { return new Date(Date.parse(now) + Math.min(24 * 60 * 60 * 1_000, 15 * 60 * 1_000 * 2 ** Math.max(0, attempts - 1))).toISOString(); }
 async function sourceSupportsOrganizationSignal(source: URL, seed: ChannelSeedRecord) {
