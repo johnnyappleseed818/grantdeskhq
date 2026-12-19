@@ -1,57 +1,45 @@
 {
   "project": "grantdeskhq-inbound-gtm-runtime-recovery",
   "started_at": "2026-12-16T11:16:00.000Z",
-  "finished_at": "2026-12-18T11:31:47Z",
+  "updated_at": "2026-12-19T17:31:00.000Z",
   "git_branch": "release/inbound-runtime-recovery-20261215",
   "starting_commit": "f5f2e74",
-  "ending_commit": "473d12b",
+  "ending_commit": "69218bc",
+  "production": {
+    "service": "grantdeskhq-prototype",
+    "region": "us-central1",
+    "serving_revision": "grantdeskhq-prototype-gtmfix1218",
+    "traffic_percent": 100,
+    "candidate_url": "https://gtmfix1218---grantdeskhq-prototype-me423s5k5a-uc.a.run.app",
+    "release_canary": "canary_20261218123459_a0cfda0451e6",
+    "release_canary_status": "healthy"
+  },
   "tests_run": [
-    "Focused GTM regression: 38/38",
-    "Gmail bootstrap mock regression: PASS",
-    "Focused queue and Gmail regression: 27/27",
+    "Focused scanner, compiler, and financial-control regression: 67/67",
     "TypeScript: no errors",
-    "Live VM service-account bootstrap refusal",
-    "Production build",
-    "Full post-deployment regression: 669/669",
-    "Standalone Node checks: 57/57",
-    "Live API end-to-end",
-    "Real AI compiler smoke",
-    "Real AI accuracy and obligation coverage: 100/100",
-    "Authenticated reliability canary canary_20261217133759_b1c6f8620701"
+    "Gmail bootstrap mock regression: PASS",
+    "Full post-deployment regression: PASS across unit/deterministic integration, standalone node scripts, live API, real AI compiler smoke, real AI accuracy/obligation coverage, and Playwright UI smoke",
+    "Real AI accuracy/obligation coverage: 97/100 (>95 strict threshold), 0 critical failures, comprehensive obligation coverage 100/100",
+    "Authenticated reliability canary canary_20261218123459_a0cfda0451e6: healthy"
   ],
-  "passed": [
-    "Cloud Run grantdeskhq-prototype-00773-pob deployed at 100% traffic",
-    "Live /partners=200, /contact=200, /sitemap.xml=200, and /api/health=200",
-    "Live contact page omits deprecated notification warning; protected feedback queue remains durable",
-    "Authenticated scheduler read-only scanner receipt projection reports Firestore immutable receipts",
-    "Dec. 16 supplied batch matched source file ID and SHA-256; 30 accepted, 0 duplicate, 0 rejected",
-    "All 141 known Drive receipt mirror failures terminalized as permanent storage-quota blockers; zero retry attempts and no receipt replay",
-    "Dec. 17 automatic scanner import completed HTTP 200 and committed 30 accepted organizations",
-    "Direct and Partner public-contact scheduler routes execute without paid contact discovery or email send",
-    "Gmail dispatch/reconciliation routes execute fail-closed with zero selected and zero accepted messages",
-    "MCP initialize=200 and notifications/initialized=202 on serving revision",
-    "Owner-only Gmail bootstrap now verifies the GrantDeskHQ repository, rejects the VM service account before any credential prompt, preserves the supplied postal address and 30/day cap, and creates only an outbound-disabled zero-traffic candidate",
-    "Protected GTM status now exposes privacy-safe scanner blocker totals by Direct and Partner"
+  "implemented": [
+    "Reconciled deterministic financial requirements with compiled report requirements so financial-analysis totals and integrity checks use the same included-mapping predicate.",
+    "Added source-grounded unsigned-certification missing-input detection when the award requires a signed certification and the program update says it is unsigned.",
+    "Added bounded, same-host, official-public contact-page scanning for independently qualified scanner records; each record is marked after scanning to prevent endless retries.",
+    "Kept public addresses as discovery evidence only. They remain VERIFICATION_REQUIRED until an approved independent verifier supplies a deliverability result.",
+    "Preserved Gmail dispatch fail-closed, no prospect sending, suppression, deduplication, unsubscribe, reply handling, and the 30-per-business-day first-touch cap."
   ],
-  "failed": [
-    "Candidate grantdeskhq-prototype-gtmqueue1217 remained at 0% traffic: two bounded promotion-gate runs failed only the real-AI accuracy/obligation coverage stage. The first run detected synthetic-report analysis inconsistency; the second scored 95 where the strict release criterion is greater than 95 because unsigned-certification detection was omitted. The gate was not weakened."
-  ],
-  "skipped": [
-    "No production synthetic inquiry was submitted, to avoid creating a false lead.",
-    "No Gmail message was sent because the sender has not been configured or authorized."
-  ],
-  "qa_validation": [
-    "First zero-traffic candidate was retained at 0% after full gate detected a legacy generic-mirror retry regression; targeted correction committed as 17ae8d5",
-    "Replacement zero-traffic candidate passed the complete release gate",
-    "Reliability canary healthy with synthetic report and identity cleanup",
-    "Serving revision and 100% traffic allocation verified"
+  "production_evidence": [
+    "Candidate grantdeskhq-prototype-gtmfix1218 passed the guarded promotion gate and now serves 100% of traffic.",
+    "Gmail API gmail.googleapis.com is enabled; serving revision has no GMAIL_* bindings and GMAIL_OUTBOUND_ENABLED is unset, so dispatch cannot send.",
+    "2026-12-18 bounded validation: selected 10, independently validated 5, rejected 4, deferred 1; all requests returned HTTP 200.",
+    "2026-12-19 four additional sequential bounded validations: selected 40, independently validated 10, rejected 22, deferred 8; all runs had no blocker and used public/official sources only.",
+    "Post-validation enrichment: Direct selected 12 with NO_OFFICIAL_PUBLISHED_CONTACT; Partner selected 1 official published contact and retained it as pending independent verification; verified contacts 0, submitted 0, sends 0."
   ],
   "remaining_blockers": [
-    "Gmail delivery remains blocked until an owner runs the tested Cloud Shell bootstrap with the OAuth Web-client credentials and completes the authorized Connect Gmail consent for eli.katz@grantdeskhq.com. Outbound remains disabled.",
-    "No independent no-cost recipient-mailbox verifier is configured; official published addresses remain pending verification rather than being treated as deliverable.",
-    "Automatic third-party public-web name-to-domain lookup was not added because it would export imported organization names to that provider without a separate explicit authorization.",
-    "A real authenticated MCP tool invocation still requires a GrantDeskHQ owner user OAuth session; the public protocol handshake and authorization boundary are verified.",
-    "Production promotion remains blocked by the strict live-AI report release criterion, unrelated to the Gmail/queue code. The candidate is retained at zero traffic; do not force promotion or weaken the integrity gate."
+    "Owner-only Gmail OAuth configuration is required: the VM service account is intentionally denied Secret Manager listing and runtime-service-account impersonation. No GMAIL_* bindings exist in the serving revision.",
+    "No approved no-cost independent recipient-mailbox verifier is configured. Officially published addresses are correctly retained as VERIFICATION_REQUIRED rather than being declared READY.",
+    "The development VM is denied Firestore collection reads (HTTP 403) and runtime access-token impersonation (iam.serviceAccounts.getAccessToken), so complete post-run queue aggregates remain available only through the protected founder dashboard or an owner-authorized runtime query."
   ],
   "status": "PARTIAL"
 }
