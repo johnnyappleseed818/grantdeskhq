@@ -190,6 +190,26 @@ describe("public-only scanner validation", () => {
     }));
   });
 
+  it("records an explicitly current role-fit staff member without inventing an email and prioritizes staff routes over generic links", async () => {
+    const target = { ...seed("channel_seed_bcbcbcbcbcbcbcbcbcbcbcbc", "https://example.org/award"), organization: "Example Grant Nonprofit", segment: "DIRECT" as const, organizationDomain: "example.org" };
+    persistence.listGtmChannelSeeds.mockResolvedValue([target]);
+    vi.stubGlobal("fetch", vi.fn(async (input: string | URL) => {
+      const url = String(input);
+      const root = `<meta property="og:site_name" content="Example Grant Nonprofit"><script type="application/ld+json">{"name":"Example Grant Nonprofit"}</script><a href="/about">About</a><a href="/contact">Contact</a><a href="/management">Management</a><a href="/staffandboard">Staff and board</a>`;
+      const staff = `<meta property="og:site_name" content="Example Grant Nonprofit"><p>Taylor Example Controller</p>`;
+      return new Response(url.endsWith("/staffandboard") ? staff : root, { status: 200, headers: { "content-length": "320" } });
+    }));
+
+    const result = await validateScannerSourceSeedsWithScrapeGraph({}, { onlyCanonicalRecordIds: [target.id], allowPaidFallback: false });
+
+    expect(result).toMatchObject({ selected: 1, validated: 1, deferred: 0 });
+    const saved = persistence.saveGtmChannelSeed.mock.calls[0]?.[0] as ChannelSeedRecord;
+    expect(saved).toMatchObject({ enrichmentProviderStatus: "COMPLETED", enrichmentLastProviderError: "NO_EXPLICIT_PUBLISHED_ROLE_FIT_EMAIL", scannerValidatedContact: { fullName: "Taylor Example", title: "Controller", sourceUrl: "https://example.org/staffandboard" } });
+    expect(saved.scannerValidatedContact?.email).toBeUndefined();
+    expect(provider.readBalance).not.toHaveBeenCalled();
+    expect(provider.extract).not.toHaveBeenCalled();
+  });
+
   it("automatically scans one already-qualified official domain without a provider call", async () => {
     const target = { ...seed("channel_seed_aeaeaeaeaeaeaeaeaeaeaeae", "https://awards.example/recipient"), organization: "Example Grant Nonprofit", segment: "DIRECT" as const, lifecycle: "EVIDENCE_QUALIFIED" as const, organizationDomain: "example.org", officialOrganizationEvidenceUrl: "https://example.org/", validationDisposition: "QUALIFIED" as const, qualificationProvider: "independent_public_source" };
     persistence.listGtmChannelSeeds.mockResolvedValue([target]);
@@ -207,7 +227,7 @@ describe("public-only scanner validation", () => {
     expect(provider.extract).not.toHaveBeenCalled();
     expect(persistence.saveGtmChannelSeed).toHaveBeenCalledWith(expect.objectContaining({
       id: target.id,
-      scannerUnknownFields: expect.objectContaining({ officialPublicContactScanVersion: "official-contact-v1" }),
+      scannerUnknownFields: expect.objectContaining({ officialPublicContactScanVersion: "official-contact-v2" }),
       scannerValidatedContact: expect.objectContaining({ email: "jordan@example.org" })
     }));
   });

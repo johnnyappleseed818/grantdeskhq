@@ -24,9 +24,10 @@ export function scannerPaidFallbackAllowed(env: NodeJS.ProcessEnv = process.env,
 // Accept conventional compound staff/contact routes (for example
 // `/about/staff-and-board-of-directors`) without matching unrelated words
 // such as `/staffing`. The same bounded, same-host page rules still apply.
-const officialContactPath = /\/(?:staff|team|leadership|people|about|contact|finance|grants|who-we-are|our-team)(?:[-_/]|$)/i;
+const officialContactPath = /\/(?:staff(?:-and-board)?|staffandboard|team|leadership|people|our-people|about|contact|finance|financial|grants|administration|management|who-we-are|our-team)(?:[-_/]|$)/i;
 const publicSourceParserVersion = "pdf-text-v1";
-const publicOfficialContactScanVersion = "official-contact-v1";
+// v2 reconsiders v1 no-contact outcomes once and records current named role-fit people even where no individual email is published.
+const publicOfficialContactScanVersion = "official-contact-v2";
 
 /** Scanner and structured-award rows are organization research only. Direct,
  * independently fetched public evidence is the normal qualification route.
@@ -370,81 +371,124 @@ async function qualifyWithIndependentOfficialEvidence(seed: ChannelSeedRecord, o
       extractedAt: now
     },
     enrichmentProvider: "official_public_source",
-    enrichmentProviderStatus: contact ? "PROCESSING" : "COMPLETED",
-    enrichmentResult: contact
+    enrichmentProviderStatus: contact?.email ? "PROCESSING" : "COMPLETED",
+    enrichmentResult: contact?.email
       ? "An independently fetched official organization page explicitly publishes a current role-fit work email. Independent mailbox verification remains required before readiness."
-      : "A bounded, no-cost scan of the verified official organization pages found no explicitly published current role-fit work email. No generated address, paid lookup, verification, enrollment, or send was attempted.",
-    enrichmentLastProviderError: contact ? null : "NO_EXPLICIT_PUBLISHED_ROLE_FIT_EMAIL",
-    enrichmentTerminalAt: contact ? null : now,
+      : contact
+        ? "An independently fetched official organization page identifies a current role-fit decision-maker but does not publish an individual work email. No address was generated, verified, enrolled, or sent."
+        : "A bounded, no-cost scan of the verified official organization pages found no explicitly published current role-fit work email. No generated address, paid lookup, verification, enrollment, or send was attempted.",
+    enrichmentLastProviderError: contact?.email ? null : "NO_EXPLICIT_PUBLISHED_ROLE_FIT_EMAIL",
+    enrichmentTerminalAt: contact?.email ? null : now,
     enrichmentUpdatedAt: now,
     scannerUnknownFields: { ...parserVersionFields(seed), officialPublicContactScanVersion: publicOfficialContactScanVersion },
     qualificationReasons: [...seed.qualificationReasons, "Independent official organization page confirms the organization identity and domain."]
   });
 }
 
-/** Reads at most three HTTPS pages on an already-verified official host. This
- * is evidence collection only: a returned address still requires independent
- * mailbox verification and the canonical suppression gates. */
+/** Reads a small, prioritised set of HTTPS pages on an already-verified official host. This is evidence collection only: a returned address still requires independent mailbox verification and the canonical suppression gates. */
 async function findExplicitPublishedOfficialContact(seed: ChannelSeedRecord, official: URL, domain: string, observedAt: string): Promise<{ contact: NonNullable<ChannelSeedRecord["scannerValidatedContact"]> | null; pagesExamined: string[] }> {
-  const pages = await boundedOfficialContactPages(official, 3);
+  const pages = await boundedOfficialContactPages(official, 8);
   const candidates: Array<NonNullable<ChannelSeedRecord["scannerValidatedContact"]>> = [];
   for (const page of pages) {
-    const document = await publicDocument(new URL(page));
-    const contact = explicitlyPublishedRoleFitContact(document, seed, domain, page, observedAt);
+    const contact = explicitlyPublishedRoleFitContact(page.document, seed, domain, page.url, observedAt);
     if (contact) candidates.push(contact);
   }
-  const distinct = [...new Map(candidates.map((contact) => [String(contact.email || "").toLowerCase(), contact])).values()];
-  return { contact: distinct.length === 1 ? distinct[0]! : null, pagesExamined: pages };
+  const distinct = [...new Map(candidates.map((contact) => [String(contact.email || `${contact.fullName}\u0000${contact.title}`).toLowerCase(), contact])).values()];
+  return { contact: distinct.sort(comparePublishedRoleFitContacts)[0] || null, pagesExamined: pages.map((page) => page.url) };
 }
 
-async function boundedOfficialContactPages(official: URL, maximum: number): Promise<string[]> {
+type OfficialContactPage = { url: string; document: string };
+
+/** Eight same-host pages is a fixed ceiling. Links are collected before the
+ * ceiling is applied and ranked by their path and visible label, so navigation
+ * order cannot starve staff, finance, grants, or leadership pages. */
+async function boundedOfficialContactPages(official: URL, maximum: number): Promise<OfficialContactPage[]> {
   const root = canonicalOfficialPage(official);
   if (!root || maximum < 1) return [];
-  const document = await publicDocument(official);
-  const pages = [root];
-  for (const match of document.matchAll(/<a\b[^>]*\bhref\s*=\s*["']([^"'#?]+)["'][^>]*>/gi)) {
-    if (pages.length >= maximum) break;
+  const rootDocument = await publicDocument(official);
+  const links = officialContactLinks(rootDocument, official)
+    .sort((left, right) => left.priority - right.priority || left.url.localeCompare(right.url));
+  const pages: OfficialContactPage[] = [{ url: root, document: rootDocument }];
+  const seen = new Set([root]);
+  for (const link of links) {
+    if (pages.length >= maximum || seen.has(link.url)) continue;
+    seen.add(link.url);
+    pages.push({ url: link.url, document: await publicDocument(new URL(link.url)) });
+  }
+  return pages;
+}
+
+function officialContactLinks(document: string, official: URL) {
+  const links: Array<{ url: string; priority: number }> = [];
+  for (const match of document.matchAll(/<a\b[^>]*\bhref\s*=\s*["\x27]([^"\x27#?]+)[^>]*>([\s\S]*?)<\/a>/gi)) {
     try {
       const candidate = new URL(match[1]!, official);
       const page = canonicalOfficialPage(candidate);
-      if (page && candidate.hostname === official.hostname && officialContactPath.test(candidate.pathname) && !pages.includes(page)) pages.push(page);
+      const label = String(match[2] || "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+      if (!page || !sameOfficialHost(candidate, official) || !(officialContactPath.test(candidate.pathname) || /\b(?:staff|team|leadership|people|finance|financial|grant|management|administration|board)\b/i.test(label))) continue;
+      links.push({ url: page, priority: officialContactPagePriority(page, label) });
     } catch { /* Untrusted markup is not evidence. */ }
   }
-  return pages.sort((left, right) => officialContactPagePriority(left) - officialContactPagePriority(right) || left.localeCompare(right));
+  return links;
 }
 
 function explicitlyPublishedRoleFitContact(document: string, seed: ChannelSeedRecord, domain: string, sourceUrl: string, observedAt: string): NonNullable<ChannelSeedRecord["scannerValidatedContact"]> | null {
   if (!document || !supplementalOrganizationNames(seed).some((name) => mentionsOrganization(document.toLowerCase(), name))) return null;
   // Organization sites often publish a work address only in a mailto href.
-  // Materialize a syntactically valid address just after its anchor before
-  // removing markup, while retaining the same-domain, role, name, and
-  // single-candidate gates below. This is evidence collection only; the
-  // address still requires provider verification and canonical acceptance.
-  const withPublishedMailto = document.replace(/(<a\b[^>]*\bhref\s*=\s*["']mailto:([A-Z0-9._%+-]+@[A-Z0-9.-]+)[^>]*>)/gi, (_match, anchor: string, email: string) => `${anchor} ${email} `);
+  // Materialize it before removing markup. A resulting address remains merely
+  // published evidence and can never become READY without verification.
+  const withPublishedMailto = document.replace(/(<a\b[^>]*\bhref\s*=\s*["\x27]mailto:([A-Z0-9._%+-]+@[A-Z0-9.-]+)[^>]*>)/gi, (_match, anchor: string, email: string) => `${anchor} ${email} `);
   const plain = withPublishedMailto.replace(/<script\b[^>]*>[\s\S]*?<\/script>|<style\b[^>]*>[\s\S]*?<\/style>|<[^>]+>/gi, " ").replace(/&(?:amp|nbsp|#39|quot);/gi, " ").replace(/\s+/g, " ").trim();
   const emails = [...plain.matchAll(/\b[A-Z0-9._%+-]+@([A-Z0-9-]+(?:\.[A-Z0-9-]+)+)\b/gi)].map((match) => ({ email: match[0]!.toLowerCase(), at: match.index || 0, host: match[1]!.toLowerCase() }));
   const matches: Array<NonNullable<ChannelSeedRecord["scannerValidatedContact"]>> = [];
-  for (const email of emails) {
-    if (email.host !== domain) continue;
-    const start = Math.max(0, email.at - 260);
-    const end = Math.min(plain.length, email.at + 260);
-    const window = plain.slice(start, end);
-    const titleMatch = /\b(?:chief financial officer|finance director|controller|director of grants|grants manager|manager of grants(?:\s+(?:and|&)\s+municipal relations)?|director of institutional giving|executive director|chief operating officer|founder|ceo|managing partner|nonprofit practice lead|partner|principal)\b/i.exec(window);
-    if (!titleMatch || !roleFits(seed.segment, titleMatch[0])) continue;
-    const beforeTitle = window.slice(0, titleMatch.index || 0);
-    const nameMatches = [...beforeTitle.matchAll(/\b([A-Z][a-z]+(?:[ '-][A-Z][a-z]+){1,3})\b/g)].map((match) => match[1]!);
-    const fullName = nameMatches.reverse().find((name) => !/^(email|contact|executive|director|chief|finance|grants|program|staff)$/i.test(name.split(" ")[0] || ""));
+  const roles = /\b(?:chief financial officer|finance director|director of finance|controller|director of grants|grants manager|manager of grants(?:\s+(?:and|&)\s+municipal relations)?|grants administrator|director of institutional giving|executive director|chief operating officer|founder|ceo|managing partner|nonprofit practice lead|partner|principal)\b/gi;
+  for (const titleMatch of plain.matchAll(roles)) {
+    const title = titleMatch[0]!;
+    if (!roleFits(seed.segment, title)) continue;
+    const titleAt = titleMatch.index || 0;
+    const start = Math.max(0, titleAt - 360);
+    const end = Math.min(plain.length, titleAt + title.length + 360);
+    const beforeTitle = plain.slice(start, titleAt);
+    const afterTitle = plain.slice(titleAt + title.length, end);
+    const names = [...beforeTitle.matchAll(/\b([A-Z][a-z]+(?:[ \x27-][A-Z][a-z]+){1,3})\b/g)].map((match) => match[1]!).reverse()
+      .concat([...afterTitle.matchAll(/\b([A-Z][a-z]+(?:[ \x27-][A-Z][a-z]+){1,3})\b/g)].map((match) => match[1]!));
+    const fullName = names.find((name) => isPlausiblePublishedPersonName(name));
     if (!fullName) continue;
+    const publishedEmails = emails.filter((email) => email.host === domain && email.at >= start && email.at <= end)
+      .sort((left, right) => Math.abs(left.at - titleAt) - Math.abs(right.at - titleAt));
+    if (publishedEmails.length > 1 && Math.abs(publishedEmails[0]!.at - titleAt) === Math.abs(publishedEmails[1]!.at - titleAt)) continue;
     const nameParts = fullName.trim().split(/\s+/);
     if (nameParts.length < 2) continue;
-    matches.push({ firstName: nameParts[0]!, lastName: nameParts.at(-1)!, fullName, title: titleMatch[0], email: email.email, sourceUrl, observedAt });
+    const email = publishedEmails[0];
+    matches.push({ firstName: nameParts[0]!, lastName: nameParts.at(-1)!, fullName, title, ...(email ? { email: email.email } : {}), sourceUrl, observedAt });
   }
-  const distinct = [...new Map(matches.map((contact) => [String(contact.email || "").toLowerCase(), contact])).values()];
-  return distinct.length === 1 ? distinct[0]! : null;
+  const distinct = [...new Map(matches.map((contact) => [String(contact.email || `${contact.fullName}\u0000${contact.title}`).toLowerCase(), contact])).values()];
+  return distinct.sort(comparePublishedRoleFitContacts)[0] || null;
 }
 
+function isPlausiblePublishedPersonName(name: string) {
+  const first = name.trim().split(/\s+/)[0] || "";
+  return !/^(email|contact|executive|director|chief|finance|financial|grants|program|staff|board|leadership|about|management)$/i.test(first);
+}
+
+function comparePublishedRoleFitContacts(left: NonNullable<ChannelSeedRecord["scannerValidatedContact"]>, right: NonNullable<ChannelSeedRecord["scannerValidatedContact"]>) {
+  const emailDifference = Number(Boolean(right.email)) - Number(Boolean(left.email));
+  if (emailDifference) return emailDifference;
+  const roleDifference = publishedRoleFitPriority(left.title) - publishedRoleFitPriority(right.title);
+  return roleDifference || left.fullName.localeCompare(right.fullName) || left.sourceUrl.localeCompare(right.sourceUrl);
+}
+
+function publishedRoleFitPriority(title: string) {
+  const value = title.toLowerCase();
+  if (/chief financial officer|finance director|director of finance|controller/.test(value)) return 0;
+  if (/director of grants|grants manager|manager of grants|grants administrator|institutional giving/.test(value)) return 1;
+  if (/executive director|chief operating officer/.test(value)) return 2;
+  return 3;
+}
+
+function sameOfficialHost(left: URL, right: URL) { return left.hostname.toLowerCase().replace(/^www\./, "") === right.hostname.toLowerCase().replace(/^www\./, ""); }
 function canonicalOfficialPage(url: URL) { return url.protocol === "https:" && !url.username && !url.password ? `${url.origin}${url.pathname.replace(/\/+$/, "") || "/"}` : null; }
-function officialContactPagePriority(page: string) { const value = new URL(page).pathname.toLowerCase(); const index = ["leadership", "staff", "team", "people", "our-team", "finance", "grants", "contact", "about", "who-we-are"].findIndex((part) => value.includes(part)); return index < 0 ? Number.MAX_SAFE_INTEGER : index; }
+function officialContactPagePriority(page: string, label = "") { const value = new URL(page).pathname.toLowerCase() + " " + label.toLowerCase(); const index = ["finance", "financial", "grants", "staff", "team", "leadership", "people", "management", "administration", "our-team", "contact", "about", "who-we-are"].findIndex((part) => value.includes(part)); return index < 0 ? Number.MAX_SAFE_INTEGER : index; }
 
 /** An account-level fallback condition is not a record-quality failure. Keep
  * the record resumable without burning validation attempts or converting it
