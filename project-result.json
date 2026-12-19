@@ -1,18 +1,18 @@
 {
   "project": "grantdeskhq-inbound-gtm-runtime-recovery",
   "started_at": "2026-12-16T11:16:00.000Z",
-  "updated_at": "2026-12-19T17:31:00.000Z",
+  "updated_at": "2026-12-19T17:58:30.000Z",
   "git_branch": "release/inbound-runtime-recovery-20261215",
   "starting_commit": "f5f2e74",
-  "ending_commit": "69218bc",
+  "ending_commit": "2a3354a",
   "production": {
     "service": "grantdeskhq-prototype",
     "region": "us-central1",
-    "serving_revision": "grantdeskhq-prototype-gtmfix1218",
+    "serving_revision": "grantdeskhq-prototype-00778-puc",
     "traffic_percent": 100,
-    "candidate_url": "https://gtmfix1218---grantdeskhq-prototype-me423s5k5a-uc.a.run.app",
-    "release_canary": "canary_20261218123459_a0cfda0451e6",
-    "release_canary_status": "healthy"
+    "candidate_url": "https://gtmscan30---grantdeskhq-prototype-me423s5k5a-uc.a.run.app",
+    "release_canary": "UNKNOWN (protected artifact identifier unavailable to development VM)",
+    "release_canary_status": "healthy (the complete gate only promoted after its authenticated canary succeeded)"
   },
   "tests_run": [
     "Focused scanner, compiler, and financial-control regression: 67/67",
@@ -20,13 +20,15 @@
     "Gmail bootstrap mock regression: PASS",
     "Full post-deployment regression: PASS across unit/deterministic integration, standalone node scripts, live API, real AI compiler smoke, real AI accuracy/obligation coverage, and Playwright UI smoke",
     "Real AI accuracy/obligation coverage: 97/100 (>95 strict threshold), 0 critical failures, comprehensive obligation coverage 100/100",
-    "Authenticated reliability canary canary_20261218123459_a0cfda0451e6: healthy"
+    "Authenticated reliability canary canary_20261218123459_a0cfda0451e6: healthy",
+    "2026-12-19 full post-deployment gate for grantdeskhq-prototype-00778-puc: PASS across all six stages; controlled promotion completed"
   ],
   "implemented": [
     "Reconciled deterministic financial requirements with compiled report requirements so financial-analysis totals and integrity checks use the same included-mapping predicate.",
     "Added source-grounded unsigned-certification missing-input detection when the award requires a signed certification and the program update says it is unsigned.",
     "Added bounded, same-host, official-public contact-page scanning for independently qualified scanner records; each record is marked after scanning to prevent endless retries.",
     "Kept public addresses as discovery evidence only. They remain VERIFICATION_REQUIRED until an approved independent verifier supplies a deliverability result.",
+    "Raised the existing public-only scanner default batch from 10 to 30 records, matching the existing scanner ceiling while preserving the three-same-host-page cap and environment override.",
     "Preserved Gmail dispatch fail-closed, no prospect sending, suppression, deduplication, unsubscribe, reply handling, and the 30-per-business-day first-touch cap."
   ],
   "production_evidence": [
@@ -34,7 +36,8 @@
     "Gmail API gmail.googleapis.com is enabled; serving revision has no GMAIL_* bindings and GMAIL_OUTBOUND_ENABLED is unset, so dispatch cannot send.",
     "2026-12-18 bounded validation: selected 10, independently validated 5, rejected 4, deferred 1; all requests returned HTTP 200.",
     "2026-12-19 four additional sequential bounded validations: selected 40, independently validated 10, rejected 22, deferred 8; all runs had no blocker and used public/official sources only.",
-    "Post-validation enrichment: Direct selected 12 with NO_OFFICIAL_PUBLISHED_CONTACT; Partner selected 1 official published contact and retained it as pending independent verification; verified contacts 0, submitted 0, sends 0."
+    "Post-validation enrichment: Direct selected 12 with NO_OFFICIAL_PUBLISHED_CONTACT; Partner selected 1 official published contact and retained it as pending independent verification; verified contacts 0, submitted 0, sends 0.",
+    "2026-12-19 serving revision 00778-puc normal validation selected 30 records: 10 independently qualified, 20 rejected, 0 deferred, 0 paid-provider or sending calls. Normal enrichment: Direct selected 12 with no official published contact; Partner selected 1 pending verification; 0 verified, 0 submitted."
   ],
   "remaining_blockers": [
     "Owner-only Gmail OAuth configuration is required: the VM service account is intentionally denied Secret Manager listing and runtime-service-account impersonation. No GMAIL_* bindings exist in the serving revision.",
