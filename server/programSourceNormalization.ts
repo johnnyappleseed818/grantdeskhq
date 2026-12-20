@@ -2,14 +2,44 @@ import { strFromU8, unzipSync } from "fflate";
 import type { CompilationRequest, CompilationResult, CompilerFile, SourceReference } from "../src/types/prototype.ts";
 
 export function applyDeterministicProgramSourceFacts(request: CompilationRequest, result: CompilationResult): CompilationResult {
-  const programFile = request.files.find((file) => file.role === "programUpdate" && /\.docx$/i.test(file.name));
+  const programFile = request.files.find((file) => file.role === "programUpdate");
   if (!programFile) return result;
-  const paragraphs = extractDocxParagraphs(programFile);
+  const paragraphs = extractProgramParagraphs(programFile);
   if (!paragraphs.length) return result;
 
   const narrative = [...result.narrative];
   const programChecks = [...(result.programChecks || [])];
   let requirements = [...result.requirements];
+  const findings = [...result.validation.findings];
+
+  // A model may omit a directly confirmed current-period metric. Preserve the
+  // omission as a model-quality signal, but add the exact source-backed fact
+  // rather than asking the model to recreate it. This is deliberately limited
+  // to explicit "Confirmed <metric>: <actual> of target <target>" statements.
+  for (const metric of confirmedMetrics(paragraphs)) {
+    const id = `deterministic-confirmed-metric-${metric.label.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 80)}`;
+    const labelTokens = metric.label.toLowerCase().split(/[^a-z0-9]+/).filter((token) => token.length >= 3);
+    const alreadyPresent = narrative.some((item) => labelTokens.every((token) => item.text.toLowerCase().includes(token)) && new RegExp(`\\b${escapeRegExp(metric.actual)}\\b`).test(item.text));
+    if (alreadyPresent) continue;
+    const source = sourceReference(programFile, "Confirmed program metric", metric.excerpt);
+    narrative.push({
+      id,
+      text: `The confirmed ${metric.label.toLowerCase()} result is ${metric.actual} against a target of ${metric.target}.`,
+      evidenceType: "program_response",
+      source,
+      status: "verified"
+    });
+    const itemId = `narrative:${id}`;
+    if (!findings.some((finding) => finding.itemId === itemId)) {
+      findings.push({
+        id: `deterministic-source-match-${id}`,
+        itemId,
+        verdict: "source_matched",
+        reason: "The confirmed current-period metric is stated directly in the uploaded program update.",
+        source
+      });
+    }
+  }
   const p2 = assessmentConflict(paragraphs);
   if (p2 && p2.tableValue !== p2.narrativeValue) {
     const source = sourceReference(programFile, "Program Performance Metrics and Major Activities", `${p2.tableExcerpt} ${p2.narrativeExcerpt}`);
@@ -128,8 +158,55 @@ export function applyDeterministicProgramSourceFacts(request: CompilationRequest
     else qualityChecks.push(normalized);
   }
 
-  return { ...result, requirements, narrative, programChecks, qualityChecks };
+  const sourceMatchedItems = findings.filter((item) => item.verdict === "source_matched").length;
+  const itemsNeedingReview = findings.filter((item) => item.verdict === "review").length;
+  const blockedItems = findings.filter((item) => item.verdict === "blocked").length;
+  return {
+    ...result,
+    requirements,
+    narrative,
+    programChecks,
+    qualityChecks,
+    validation: {
+      ...result.validation,
+      findings,
+      sourceMatchedItems,
+      itemsNeedingReview,
+      blockedItems,
+      evidenceCoveragePercent: findings.length ? Math.round((sourceMatchedItems / findings.length) * 100) : 0
+    }
+  };
 }
+
+function extractProgramParagraphs(file: CompilerFile): string[] {
+  if (/\.docx$/i.test(file.name) || /wordprocessingml/i.test(file.mimeType)) return extractDocxParagraphs(file);
+  if (!/text|json/i.test(file.mimeType) && !/\.(?:txt|json)$/i.test(file.name)) return [];
+  const encoded = file.data.split(",", 2)[1];
+  if (!encoded) return [];
+  try {
+    return Buffer.from(encoded, "base64").toString("utf8").split(/\r?\n/).map((value) => value.trim()).filter(Boolean);
+  } catch {
+    return [];
+  }
+}
+
+function confirmedMetrics(paragraphs: string[]) {
+  return paragraphs.flatMap((excerpt) => {
+    const match = excerpt.match(/\bconfirmed\s+([a-z][a-z -]{1,80}?)\s*:\s*(\d[\d,]*(?:\.\d+)?)\s+of\s+(?:target\s+)?(\d[\d,]*(?:\.\d+)?)/i);
+    if (!match) return [];
+    const label = match[1].replace(/\s+/g, " ").trim();
+    const actual = Number(match[2].replaceAll(",", ""));
+    const target = Number(match[3].replaceAll(",", ""));
+    if (!label || !Number.isFinite(actual) || !Number.isFinite(target)) return [];
+    return [{ label, actual: formatMetricValue(actual), target: formatMetricValue(target), excerpt }];
+  });
+}
+
+function formatMetricValue(value: number) {
+  return Number.isInteger(value) ? value.toLocaleString("en-US") : value.toLocaleString("en-US", { maximumFractionDigits: 4 });
+}
+
+function escapeRegExp(value: string) { return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"); }
 
 export function extractDocxParagraphs(file: CompilerFile): string[] {
   const encoded = file.data.split(",", 2)[1];

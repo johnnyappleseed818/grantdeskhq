@@ -70,6 +70,17 @@ describe("deterministic accuracy controls", () => {
     }
   });
 
+  it("adds a source-matched finding when a deterministic approved-budget requirement is recovered", () => {
+    const input = request();
+    input.files.push({ role: "approvedBudget", name: "Approved_Budget.xlsx", mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", size: 1, data: "data:application/vnd.openxmlformats-officedocument.spreadsheetml.sheet;base64,AA==" });
+    const checked = applyDeterministicAccuracyChecks(input, prototypeFixture, undefined, [{ sourceName: "Approved_Budget.xlsx", locator: "Budget row 2", category: "Local Travel", amount: 15000 }]);
+    const requirement = checked.requirements.find((item) => item.id === "SOURCE-FIN-budget-local-travel");
+    const findings = checked.validation.findings.filter((item) => item.itemId === "requirement:SOURCE-FIN-budget-local-travel");
+
+    expect(requirement).toMatchObject({ source: { sourceName: "Approved_Budget.xlsx", locator: "Budget row 2" }, status: "verified" });
+    expect(findings).toEqual([expect.objectContaining({ verdict: "source_matched", source: expect.objectContaining({ sourceName: "Approved_Budget.xlsx" }) })]);
+  });
+
   it("adds a source-backed certification request when the program update says it remains unsigned", () => {
     const input = request();
     const update = "The final certification has not been signed.";

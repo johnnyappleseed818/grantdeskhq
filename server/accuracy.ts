@@ -199,7 +199,26 @@ export function applyDeterministicAccuracyChecks(request: CompilationRequest, re
     }))
   ];
   const mappingById = new Map(mappings.map((mapping) => [mapping.transactionId, mapping]));
-  const findings = dedupeMappingFindings(dedupeFindings([...result.validation.findings, ...deterministicFindings]).map((item) => {
+  // The verifier runs before deterministic source normalization. Every
+  // source-derived requirement added here therefore needs its own durable
+  // source-match finding; otherwise the validation ledger is incomplete even
+  // though the requirement is directly tied to an uploaded budget source.
+  const existingFindingItemIds = new Set(result.validation.findings.map((item) => item.itemId));
+  const deterministicRequirementIds = new Set(deterministicFinancialRequirements.map((item) => item.id));
+  const deterministicRequirementFindings = financialRequirements
+    .filter((item) => deterministicRequirementIds.has(item.id) && !existingFindingItemIds.has(`requirement:${item.id}`))
+    .map((item) => ({
+      id: `deterministic-requirement-${item.id}`,
+      itemId: `requirement:${item.id}`,
+      verdict: "source_matched" as const,
+      reason: "This financial requirement was recovered directly from the uploaded approved budget source.",
+      source: item.source
+    }));
+  const findings = dedupeMappingFindings(dedupeFindings([
+    ...result.validation.findings,
+    ...deterministicFindings,
+    ...deterministicRequirementFindings
+  ]).map((item) => {
     const transactionId = item.itemId.replace(/^mapping:/, "");
     const mapping = mappingById.get(transactionId);
     if (!mapping) return item;

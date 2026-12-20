@@ -7,6 +7,32 @@ import type { CompilationResult } from "../types/prototype";
 import { fixtureCompilerFile } from "./northstarRegression";
 
 describe("deterministic Program Update normalization", () => {
+  it("adds an omitted explicitly confirmed text metric with one source-matched finding", () => {
+    const update = "Confirmed youth served: 118 of target 120.";
+    const program = {
+      role: "programUpdate" as const,
+      name: "Current_Program_Update.txt",
+      mimeType: "text/plain",
+      size: Buffer.byteLength(update),
+      data: `data:text/plain;base64,${Buffer.from(update).toString("base64")}`
+    };
+    const base: CompilationResult = { ...prototypeFixture, narrative: [] };
+
+    const normalized = applyDeterministicProgramSourceFacts(
+      { organizationName: "Hope Community Services", grantName: "Youth Access", reportingPeriod: "January–June 2026", files: [program] },
+      base
+    );
+    const metric = normalized.narrative.find((item) => item.id === "deterministic-confirmed-metric-youth-served");
+    const findings = normalized.validation.findings.filter((item) => item.itemId === "narrative:deterministic-confirmed-metric-youth-served");
+
+    expect(metric).toMatchObject({
+      text: "The confirmed youth served result is 118 against a target of 120.",
+      evidenceType: "program_response",
+      source: { sourceName: program.name, locator: "Confirmed program metric", excerpt: update }
+    });
+    expect(findings).toEqual([expect.objectContaining({ verdict: "source_matched", source: expect.objectContaining({ sourceName: program.name }) })]);
+  });
+
   it("recovers the exact notification requirement from the award when model output omits it", () => {
     const program = fixtureCompilerFile("GrantDeskHQ_Synthetic_Program_Update_Interim_Report_1.docx", "programUpdate");
     const award = fixtureCompilerFile("GrantDeskHQ_Synthetic_Grant_Agreement_Test_2.docx", "awardAgreement");
