@@ -1,18 +1,18 @@
 {
   "project": "grantdeskhq-inbound-gtm-runtime-recovery",
   "started_at": "2026-12-16T11:16:00.000Z",
-  "updated_at": "2026-12-19T19:12:00.000Z",
+  "updated_at": "2026-12-20T18:00:00.000Z",
   "git_branch": "release/inbound-runtime-recovery-20261215",
   "starting_commit": "f5f2e74",
-  "ending_commit": "f3d4f4e",
+  "ending_commit": "5f01fc4",
   "production": {
     "service": "grantdeskhq-prototype",
     "region": "us-central1",
-    "serving_revision": "grantdeskhq-prototype-00780-ces",
+    "serving_revision": "grantdeskhq-prototype-00784-naj",
     "traffic_percent": 100,
-    "candidate_url": "https://gtmcontactv2---grantdeskhq-prototype-me423s5k5a-uc.a.run.app",
-    "release_canary": "UNKNOWN (protected artifact identifier unavailable to development VM)",
-    "release_canary_status": "healthy (the 2026-12-19 complete gate and authenticated canary passed before promotion)"
+    "candidate_url": "https://gmailbootstrap20261220---grantdeskhq-prototype-me423s5k5a-uc.a.run.app",
+    "release_canary": "canary_20261220175724_0ae5195e3149",
+    "release_canary_status": "healthy"
   },
   "tests_run": [
     "Focused scanner, compiler, and financial-control regression: 67/67",
@@ -22,6 +22,7 @@
     "Real AI accuracy/obligation coverage: 97/100 (>95 strict threshold), 0 critical failures, comprehensive obligation coverage 100/100",
     "Authenticated reliability canary canary_20261218123459_a0cfda0451e6: healthy",
     "2026-12-19 full post-deployment gate for grantdeskhq-prototype-00780-ces: PASS across all six stages; controlled promotion completed"
+    ,"2026-12-20 complete candidate gate for grantdeskhq-prototype-00784-naj: PASS across all six stages; real AI accuracy and obligation coverage passed; authenticated post-deploy canary healthy"
   ],
   "implemented": [
     "Reconciled deterministic financial requirements with compiled report requirements so financial-analysis totals and integrity checks use the same included-mapping predicate.",
@@ -31,6 +32,7 @@
     "Raised the existing public-only scanner default batch from 10 to 30 records, matching the existing scanner ceiling while preserving its environment override.",
     "Replaced the arbitrary first-three-links contact scan with an eight-page same-host priority crawl. It ranks staff, finance, grants, leadership, management and administration routes before generic links, records a current named role-fit contact even when no individual address is published, and never treats that evidence as verified or READY.",
     "Preserved Gmail dispatch fail-closed, no prospect sending, suppression, deduplication, unsubscribe, reply handling, and the 30-per-business-day first-touch cap."
+    ,"Bound the existing owner-created Gmail OAuth secrets to the production candidate, with the exact callback, approved postal address, and 30-per-business-day cap while keeping outbound disabled."
   ],
   "production_evidence": [
     "Candidate grantdeskhq-prototype-gtmfix1218 passed the guarded promotion gate and now serves 100% of traffic.",
@@ -41,9 +43,10 @@
     "2026-12-19 serving revision 00778-puc normal validation selected 30 records: 10 independently qualified, 20 rejected, 0 deferred, 0 paid-provider or sending calls. Normal enrichment: Direct selected 12 with no official published contact; Partner selected 1 pending verification; 0 verified, 0 submitted.",
     "2026-12-19 Drive receipt: grantdeskhq-2026-12-19-c1e816d9-cbb9-47c5-90df-a2d86980f0fe, source file 1qNyod3_QLho8UusvYH06A44kM_q6kR3x, supplied SHA-256 matched, processed 2026-12-19T18:46:38.317Z, accepted 30, duplicate 0, rejected 0; receipt is durable despite a separate permanent Drive-mirror storage-quota failure.",
     "2026-12-19 serving revision 00780-ces v2 scanner pass completed HTTP 200 in 51.4 seconds: selected 30, independently qualified 6, deferred 11, rejected 13, with no paid provider or dispatch. Follow-on Direct enrichment selected 13 and remained blocked for no official published contact; Partner selected 2, verified 0, submitted 0."
+    ,"2026-12-20 production Gmail activation: revision 00784-naj serves 100% traffic; both Gmail secret references are bound; /gtm/gmail returns HTTP 200; the connection API returns HTTP 401 anonymously; GMAIL_OUTBOUND_ENABLED=false."
   ],
   "remaining_blockers": [
-    "Owner-only Gmail OAuth configuration is required: the VM service account is intentionally denied Secret Manager listing and runtime-service-account impersonation. No GMAIL_* bindings exist in the serving revision.",
+    "Owner Gmail OAuth consent is still required at https://grantdeskhq.com/gtm/gmail before a refresh token can be stored and the connection can be verified. Outbound remains disabled pending that consent and a separately approved sender-to-self test.",
     "No approved no-cost independent recipient-mailbox verifier is configured. Officially published addresses are correctly retained as VERIFICATION_REQUIRED rather than being declared READY.",
     "The development VM is denied Firestore collection reads (HTTP 403) and runtime access-token impersonation (iam.serviceAccounts.getAccessToken), so complete post-run queue aggregates remain available only through the protected founder dashboard or an owner-authorized runtime query."
   ],
